@@ -1,18 +1,13 @@
 ---
 name: watch
-description: Propose a watch to the person - r2 then replays one request regularly (an API of the gateway) and mails them when an offer appears, a price falls below a threshold, or a result changes. Use when the answer is "not available yet", "too expensive for now", or when the person asks to be told when something changes.
+description: Keep watch on a price or an availability - one request to a web API, replayed regularly, and a mail to the person when an offer appears, a price falls below a threshold, or a result changes. Proposed with the answer to a research, it starts once the person agrees, and stops on its end date or as soon as they ask. Use when the answer is "not available yet", "too expensive for now", or when they ask to be told when something changes. Only what can be queried automatically can be watched.
 ---
 
 # Proposing a watch
 
-A watch is run by r2's code, without you: the same request at a fixed interval, the same extraction, a condition.
-It starts only if the person agrees by replying to your answer. You propose; you never start it.
-
-## When
-
-- Nothing is available, or not at the price wanted, and it could change: a room, a flight, a train fare, a seat.
-- The person asks to be told when something happens.
-- Not for things that need judgement at each run (reading news, comparing quality): a watch only compares values.
+A watch is run by r2's code, without you: the same request at a fixed interval, the same extraction, a condition. You
+propose; you never start it. Not for things that need judgement at each run (reading news, comparing quality): a watch
+only compares values.
 
 ## How
 
@@ -22,9 +17,9 @@ It starts only if the person agrees by replying to your answer. You propose; you
 
 ```json
 {
-  "title": "Browns Boutique Hotel, Lisbonne, 5–7 mars 2027, 2 adultes, sous 200 € le séjour",
+  "title": "Hôtel du Parc, Porto, 14–16 mai 2027, 2 adultes, sous 200 € le séjour",
   "source": {"api": "liteapi", "method": "POST", "path": "/v3.0/hotels/rates",
-             "body": {"hotelIds": ["lp1d6a5"], "checkin": "2027-03-05", "checkout": "2027-03-07",
+             "body": {"hotelIds": ["lp12345"], "checkin": "2027-05-14", "checkout": "2027-05-16",
                       "occupancies": [{"adults": 2}], "currency": "EUR", "guestNationality": "FR"}},
   "items": "data[*].roomTypes[*].rates[*]",
   "label": ["name", "boardName", "cancellationPolicies.refundableTag"],
@@ -32,8 +27,8 @@ It starts only if the person agrees by replying to your answer. You propose; you
   "where": [{"path": "maxOccupancy", "op": ">=", "value": 2}],
   "alert": {"when": "below", "threshold": 200},
   "every_minutes": 60,
-  "until": "2027-03-04",
-  "link": "https://www.booking.com/searchresults.fr.html?ss=Browns+Boutique+Hotel+Lisboa&checkin=2027-03-05&checkout=2027-03-07&group_adults=2"
+  "until": "2027-05-13",
+  "link": "https://www.booking.com/searchresults.fr.html?ss=Hotel+do+Parque+Porto&checkin=2027-05-14&checkout=2027-05-16&group_adults=2"
 }
 ```
 
@@ -44,14 +39,14 @@ It starts only if the person agrees by replying to your answer. You propose; you
   item (`op`: `==`, `!=`, `>=`, `<=`, `>`, `<`, `contains`).
 - `alert.when`: `available` (an item appears; also told when they are all gone), `below` (the lowest value goes
   under `threshold`), `changed` (the items differ from the previous run).
-- `every_minutes`: not more often than useful, at least 30; the gateway's daily limit of the API is shared with
-  every other use, so r2 refuses a watch that would take more than a quarter of it. `until`: the last day,
-  90 days ahead at most. `link`: where the person sees or books it, criteria filled in. Title in the language
+- `every_minutes`: not more often than useful, within the limits given with your powers; the gateway's daily limit of the API is shared with
+  every other use, so r2 refuses a watch that would take more than a quarter of it. `until`: the last day.
+  `link`: where the person sees or books it, criteria filled in. Title in the language
   of the request.
-3. Test it: `python3 /plugins/r2-research/skills/watch/watch_check.py --test /research/watch.json`. It shows
+3. Test it: `python3 /plugins/r2/skills/watch/watch_check.py --test /research/watch.json`. It shows
    what would be extracted now. Correct it until the items are the right ones.
 4. In your answer, say in a sentence what you propose to watch and why. r2 adds below your answer the exact terms
    (interval, end, condition) and asks the person to confirm by replying. If r2 cannot accept the watch, it says
    so instead.
 
-Only one proposal per answer: the last file written counts. Leave no `watch.json` if you propose nothing.
+Only one proposal per answer, a request to another power included: the last file written counts. Leave no `watch.json` if you propose nothing.

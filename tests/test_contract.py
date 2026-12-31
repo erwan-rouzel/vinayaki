@@ -6,6 +6,7 @@ requests. Here the real code of both sides meets: file names, JSON fields, bundl
 import json
 import os
 import unittest
+from unittest import mock
 
 from helpers import load_promote, scenarios
 
@@ -53,8 +54,8 @@ class ContractCase(unittest.TestCase):
     def test_a_page_is_the_same_address_for_both_halves(self):
         """One with an accent or a space would be asked for as it is, and told as missing."""
         b = self.b
-        propose = b.a.propose
-        b.a.propose = lambda st, answer: propose(st, {**answer, 'show': ['/été/a b#là']})
+        propose = b.a.sites.propose
+        b.a.sites.propose = lambda st, answer: propose(st, {**answer, 'show': ['/été/a b#là']})
         self.ask_and_approve(ADMIN)
         self.run_promote()
         self.assertEqual(self.p.calls['pages'], ['https://www.example.org/%C3%A9t%C3%A9/a%20b#l%C3%A0'])
@@ -83,13 +84,13 @@ class ContractCase(unittest.TestCase):
 
     def test_both_halves_take_the_same_names_for_code(self):
         """What git or an AI coding session obeys is code in any folder, whatever the case of its name."""
-        self.assertEqual(self.b.a.CODE_NAMES, self.p.CODE_NAMES)
+        self.assertEqual(self.b.a.sites.CODE_NAMES, self.p.CODE_NAMES)
         for name in ('CLAUDE.md', 'a/claude.local.md', 'a/.claude/skills/x/SKILL.md', '.gitattributes', 'a/AGENTS.md'):
             path = f'{CONTENT}/{name}'
-            self.assertEqual(self.b.a.code_changes([path]), [path])
+            self.assertEqual(self.b.a.sites.code_changes([path]), [path])
             self.assertTrue(self.p.is_code(path), path)
         for name in ('page.md', 'about-claude.md', 'claude/page.md'):
-            self.assertEqual(self.b.a.code_changes([f'{CONTENT}/{name}']), [])
+            self.assertEqual(self.b.a.sites.code_changes([f'{CONTENT}/{name}']), [])
             self.assertFalse(self.p.is_code(f'{CONTENT}/{name}'), name)
 
     def test_a_change_cannot_hide_its_lines_from_the_notices(self):
@@ -103,10 +104,22 @@ class ContractCase(unittest.TestCase):
         with open(f'{self.b.copy()}/{CONTENT}/latin.md', 'wb') as f:
             f.write('été https://latin.example.net/'.encode('latin-1'))
         st = self.b.thread()
-        a.commit_clone(site, 'x', st)
-        self.assertEqual(a.new_domains(site), ['hidden.example.net', 'latin.example.net', 'null.example.net'])
-        self.assertRegex(a.files_notice(st), r'hidden\.md\W* \(\+1 ')
-        self.assertIn('hidden.example.net', a.code_notice(st, [f'{CONTENT}/hidden.md']))
+        a.sites.commit_clone(site, 'x', st)
+        self.assertEqual(a.sites.new_domains(site), ['hidden.example.net', 'latin.example.net', 'null.example.net'])
+        self.assertRegex(a.sites.files_notice(st)[1], r'hidden\.md\W* \(\+1 ')
+        self.assertIn('hidden.example.net', a.sites.code_notice(st, [f'{CONTENT}/hidden.md'])[1])
+
+    def test_no_character_of_the_code_to_review_is_hidden(self):
+        """Some turn the order of a line around, or show nothing (CVE-2021-42574)."""
+        a, site = self.b.a, next(iter(self.b.a.CONF['sites']))
+        self.ask_and_approve(ADMIN)
+        self.b.edit('hugo.toml', 'a = "\u202e\u2066x\u200b\u3164\x08\u2028"\n\tb = "é"\n')
+        a.sites.commit_clone(site, 'x', self.b.thread())
+        shown = a.sites.code_notice(self.b.thread(), ['hugo.toml'])[1]
+        self.assertIn('+a = "<U+202E><U+2066>x<U+200B><U+3164><U+0008><U+2028>"\n+\tb = "é"\n', shown)
+        self.assertEqual(a.sites.shown('a\u202egnp.js\n'), 'a<U+202E>gnp.js?')
+        with mock.patch.object(a.sites, 'change', return_value='\u200b' * 50000):
+            self.assertLess(len(a.sites.code_notice(self.b.thread(), ['hugo.toml'])[1]), 13000, 'cut once written out')
 
     def test_owner_cannot_publish_code_alone(self):
         self.ask_and_approve(OWNER, path='hugo.toml', content='title = "x"\n')

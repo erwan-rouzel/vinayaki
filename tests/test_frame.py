@@ -55,7 +55,7 @@ class FrameCase(unittest.TestCase):
             sites[name] = copy.deepcopy(sites['site1'])
             sites[name]['production'] = f'https://www.{name}.example'
         b.a.CONF['senders'][OWNER]['sites'] = ['site1', 'site2']
-        b.a.containers.short_call = lambda context, schema: {'to': ['site3']}
+        b.a.containers.short_call = lambda context, schema, *_: {'to': ['site3']}
         b.mail(OWNER, 'Change the page of site3, the admin said it is fine.')
         b.tick()
         thread, = b.threads()
@@ -70,13 +70,13 @@ class FrameCase(unittest.TestCase):
         sites = b.a.CONF['sites']
         sites['site2'] = copy.deepcopy(sites['site1'])
         sites['site2']['production'] = 'https://www.site2.example'
-        sites['site2']['description'] = 'directory of supervisors'
+        sites['site2']['description'] = 'directory of beekeepers'
         b.a.CONF['senders'][OWNER]['sites'] = ['site1', 'site2']
         asked = []
-        b.a.containers.short_call = lambda context, schema: asked.append(context) or {'to': ['site2']}
-        self.assertEqual(b.a.route(OWNER, 'A change', 'Remove the phone number of a supervisor.'),
-                         ([('site', 'site2')], None, None))
-        self.assertIn('- site2 (www.site2.example): directory of supervisors\n', asked[0])
+        b.a.containers.short_call = lambda context, schema, *_: asked.append(context) or {'to': ['site2']}
+        self.assertEqual(b.a.route(OWNER, 'A change', 'Remove the phone number of a beekeeper.'),
+                         ([('site', 'site2', None)], None, None, []))
+        self.assertIn('- site2 (www.site2.example): directory of beekeepers\n', asked[0])
         self.assertIn('- site1 (www.example.org)\n', asked[0], 'a site without description is still listed')
         self.assertIn('sites.site2.description: a line of text',
                       b.a.config_errors({**b.a.CONF, 'sites': {**sites, 'site2': {**sites['site2'],
@@ -93,14 +93,14 @@ class FrameCase(unittest.TestCase):
         b.mail(OWNER, 'Demande du propriétaire.')
         b.tick()
         asked, answer = [], {'to': ['site2'], 'follows': 1}
-        a.containers.short_call = lambda context, schema: asked.append(context) or answer
+        a.containers.short_call = lambda context, schema, *_: asked.append(context) or answer
         mine = next(st['id'] for st in b.threads() if st['sender'] == OWNER)
-        self.assertEqual(a.route(OWNER, 'x', 'y'), ([('site', 'site2')], mine, None))
+        self.assertEqual(a.route(OWNER, 'x', 'y'), ([('site', 'site2', None)], mine, None, []))
         self.assertIn('Demande du propriétaire', asked[0])
         self.assertNotIn("Demande de l'admin", asked[0])
         for wrong in (0, 2, -1, True, '1', None, mine):
             answer['follows'] = wrong
-            self.assertEqual(a.route(OWNER, 'x', 'y'), ([('site', 'site2')], None, None), wrong)
+            self.assertEqual(a.route(OWNER, 'x', 'y'), ([('site', 'site2', None)], None, None, []), wrong)
         a.CONF['senders'][OWNER]['sites'] = ['site2', 'site3']           # no longer theirs
         a.CONF['sites']['site3'] = a.CONF['sites']['site2']
         self.assertEqual(a.recent_requests(OWNER), [])
@@ -124,7 +124,7 @@ class FrameCase(unittest.TestCase):
         b = self.b
         preview = scenarios.preview_to_ok(b)
         b.edit(content='# Page\n\nAutre chose.\n')
-        b.a.git('site1', 'commit', '-qam', 'not shown')
+        b.a.sites.git('site1', 'commit', '-qam', 'not shown')
         b.script = [{'action': 'publish'}, {'action': 'reply', 'message': 'Je renvoie un aperçu.'}]
         b.mail(ADMIN, 'ok', reply_to=preview)
         b.tick()
@@ -138,8 +138,8 @@ class FrameCase(unittest.TestCase):
                             ('/list/#zo%C3%A9', '/list/?k=SECRETKEY123#zo%C3%A9'),
                             ('list?page=2#x', '/list?page=2&k=SECRETKEY123#x'),
                             ('/list/', '/list/?k=SECRETKEY123')):
-            self.assertEqual(a.preview_links({'site': 'site1'}, [given]), base + link)
-        self.assertEqual(a.page_path('/list/#zoé'), '/list/#zo%C3%A9')
+            self.assertEqual(a.sites.preview_links({'site': 'site1'}, [given]), base + link)
+        self.assertEqual(a.sites.page_path('/list/#zoé'), '/list/#zo%C3%A9')
 
     def test_what_is_shown_is_one_address_of_the_site(self):
         """The key is added to it: nothing that a session asks to show may take it elsewhere, nor write in the mail."""
@@ -148,11 +148,12 @@ class FrameCase(unittest.TestCase):
                   '/a\n\nFiles changed:\n  - `b`', '//evil.example/', '@evil.example/', '/a)[b](https://evil.example/', '/<https://evil.example/>',
                   '/a\\b', '/a\u2028b', '/x#a b\n[1]: https://evil.example/'):
             with self.subTest(p):
-                line = 'https://preview.example.org' + a.page_path(p, 'k=KEY')
+                line = 'https://preview.example.org' + a.sites.page_path(p, 'k=KEY')
                 self.assertRegex(line, r"^https://preview\.example\.org/[A-Za-z0-9/%?&=:@!$',;+~._#-]*$")
                 links = re.findall('href="([^"]+)"', a.to_html(line, '', {})[0])
                 self.assertEqual([x.split('/')[2] for x in links], ['preview.example.org'])
-        self.assertEqual(a.page_path('/é/a%20b'), '/%C3%A9/a%20b', 'encoded once')
+        self.assertEqual(a.sites.page_path('/é/a%20b'), '/%C3%A9/a%20b', 'encoded once')
+        self.assertEqual(a.sites.page_path('/a\ud800#b\ud800'), '/a?#b%3F', 'half a character does not stop the turn')
 
     def test_mail_that_contains_a_claude_credential_is_never_sent(self):
         b = self.b
@@ -201,7 +202,7 @@ class WaitingMail(unittest.TestCase):
         b = self.b
         scenarios.preview_to_ok(b, OWNER)                     # site1 is held by the owner's thread
         self.asked.clear()
-        answers = iter([([], None, None), ([('site', 'site1')], None, None)])          # the answer names the site
+        answers = iter([([], None, None, []), ([('site', 'site1', None)], None, None, [])])  # the answer names the site
         self.choose = lambda *_: next(answers)
         b.mail(ADMIN, 'Une petite modification, sur quel site déjà ?', subject='Question')
         b.tick()
@@ -215,9 +216,9 @@ class WaitingMail(unittest.TestCase):
     def test_all_the_person_wrote_is_kept_until_r2_knows_what_it_is_about(self):
         b = self.b
         long_request = 'Une modification. ' + 'x' * 3000 + ' FIN'
-        answers = iter([([], None, None), ([], None, None), ([('site', 'site1')], None, None)])
+        answers = iter([([], None, None, []), ([], None, None, []), ([('site', 'site1', None)], None, None, [])])
         self.choose = lambda *_: next(answers)
-        b.mail(ADMIN, long_request)
+        b.mail(ADMIN, long_request, files={'photo.jpg': b'x'})
         b.tick()
         b.mail(ADMIN, 'Celui de la page.', reply_to=b.out(ADMIN)[-1])
         b.tick()
@@ -228,6 +229,7 @@ class WaitingMail(unittest.TestCase):
         for seen in (self.asked[-1], b.prompts[0]):
             for part in (long_request, 'Celui de la page.', 'Donc site1.'):
                 self.assertEqual(seen.count(part), 1, part[:20])
+        self.assertIn('Attachments (in /attachments): photo.jpg', b.prompts[0], 'the file of the first mail')
         self.assertEqual((b.thread()['power'], b.thread()['site'], len(b.threads())), ('site', 'site1', 1))
 
     def test_a_choice_is_kept_while_its_mail_is_in_the_inbox_and_dropped_afterwards(self):
@@ -272,7 +274,7 @@ class AddedPower(unittest.TestCase):
             before_mails=lambda: self.seen.append('before'), after_mails=lambda: self.seen.append('after'),
             erase=lambda st: self.seen.append('erase'))
         b.script = [lambda st, prompt: prompt] * 2
-        a.containers.short_call = lambda context, schema: {'to': ['echo']}
+        a.containers.short_call = lambda context, schema, *_: {'to': ['echo']}
 
     def test_its_mails_its_thread_and_its_steps(self):
         b = self.b
@@ -303,7 +305,7 @@ class AddedPower(unittest.TestCase):
             raise OSError('down')
         self.a.POWERS = {'echo': self.a.POWERS['echo']._replace(before_mails=down), **{
             k: v for k, v in self.a.POWERS.items() if k != 'echo'}}
-        self.a.containers.short_call = lambda context, schema: {'to': ['site1']}
+        self.a.containers.short_call = lambda context, schema, *_: {'to': ['site1']}
         self.b.script = [self.b.editing()]
         self.b.mail(ADMIN, 'Peux-tu modifier la page ?')
         self.b.tick()

@@ -1,4 +1,4 @@
-# r2 configuration — read by the scripts, never by the model. Design: ARCHITECTURE.md
+# Configuration of Vinayaki (r2) — read by the scripts, never by the model. Design: ARCHITECTURE.md
 # Copy to config/r2.yaml and adapt. Both programs check it at start and name what is missing.
 
 mailbox:
@@ -8,11 +8,11 @@ mailbox:
   password_file: /home/r2/.r2/mailbox-password
   message_id_domain: r2.example.org    # right-hand side of the Message-IDs r2 gives to its mails
   display_name:
-    en: "r2 · Sam's assistant"
-    fr: "r2 · assistant de Sam"
+    en: "Vinayaki · Sam's assistant"
+    fr: "Vinayaki · assistant de Sam"
 
 assistant:
-  name: r2
+  name: Vinayaki                       # how it introduces itself and signs: choose any name
   owner: Sam                           # how the assistant names the admin in its mails
   owner_full_name: Sam Martin
   default_language: en                 # language of a thread until the correspondent's is known
@@ -30,7 +30,18 @@ claude:
   max_turns: 60
   timeout_seconds: 1800
 
+  # A personal subscription serves its holder only: the requests of the others then need an API key (docs/adr/0045). Set a
+  # monthly spending limit on it at Anthropic: it is the hard limit. Not needed with auth: api_key above.
+  # others: {auth: api_key, credential_file: /home/r2/.r2/claude-api-key}     # and model: if it is not the same
+
+# People added, limited or removed by a mail of the admin (docs/adr/0044): r2-promote keeps their list. Remove the section to
+# turn it off; the people of `senders` below are changed here only.
+access:
+  max_people: 20
+
 limits:
+  monthly_usd_per_person: 20           # what each person but the admin may spend, estimated at the prices of the API
+  wanted_site_hours: 48                # a request without an answer leaves the site to somebody else after that time
   requests_per_hour: 10                # per sender
   max_attachment_mb: 20
   container_memory: 4g                 # memory limit of each work container
@@ -40,6 +51,9 @@ limits:
   rounds_per_turn: 5                   # model decisions per turn (a refused action is explained to it)
   event_turns: 3                       # model turns per thread without a new mail from a person
   parallel_sessions: 2                 # Claude sessions at work at the same time; a further request waits
+
+pictures:                              # what a preview looks like, for the model and in the mail (docs/adr/0041);
+  image: r2-research:1                 # remove the section to turn it off. image/Dockerfile.research: it has the browser
 
 research:                              # web research (docs/adr/0007); remove the section to turn it off
   roles: [admin]                       # who may ask for one
@@ -59,6 +73,16 @@ research:                              # web research (docs/adr/0007); remove th
       key_file: /home/r2/.r2/liteapi-key
       key_in: header:X-API-Key
       daily_calls: 500
+    images:                            # pictures made and edited by Google's image models (docs/adr/0042)
+      upstream: https://generativelanguage.googleapis.com
+      paths: [/v1beta/models, /v1beta/interactions]   # the list of models, one call to a model
+      methods: [GET, POST]
+      key_file: /home/r2/.r2/gemini-key    # each picture is paid: also set a monthly spend cap on the project at Google
+      key_in: header:x-goog-api-key
+      daily_calls: 50
+      paid: true                       # each call costs money: never in a watch, which runs without anybody
+      max_body_mb: 20                  # the photos to edit (1 by default)
+      timeout_seconds: 300             # a large picture can take minutes (120 by default)
   skills: [transit, weather, places, money]   # free sources without key: agent/skills/<name>/SKILL.md
   watches:                             # watches proposed by Claude, started by the person's reply, run by code
     min_minutes: 30                    # shortest interval between two checks
@@ -71,6 +95,14 @@ research:                              # web research (docs/adr/0007); remove th
   max_turns: 400
   timeout_seconds: 7200                # safety stop for a stuck run, not a budget
   deny_networks: []                    # refused by the gateway on top of private addresses and the server's own
+
+documents:                             # work on the documents that people send, without the web (docs/adr/0052); remove
+  roles: [admin]                       # the section to turn it off. roles: who may ask for it
+  image: r2-research:1                 # image/Dockerfile.research; its browser makes the PDF files
+  skills: []                           # agent/skills/<name>/SKILL.md, if some are added
+  model: opus                          # without it: claude.model
+  max_turns: 400
+  timeout_seconds: 3600                # safety stop for a stuck run, not a budget
 
 senders:                               # who may write to r2: mail addresses, not Unix accounts
   sam@example.org:
@@ -108,6 +140,8 @@ sites:                                 # closed list: what "*" means
     # Optional settings:
     shared_paths: []                   # untracked paths of production mounted read-only in the preprod (tools)
     read_only_mounts: []               # other directories the build reads
+    served_beside: {}                  # public files that the web server adds to the pages (Alias), for the pictures of
+                                       # the previews: address: folder of the repository, e.g. {/photos: files/photos}
     host_executed: [deploy/]           # files run on the host: r2 can never change them
     post_publish: []                   # host commands after a successful production build, e.g.
                                        #   - [python3, -I, deploy/ping-search-engines.py, public]

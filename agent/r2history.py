@@ -38,11 +38,9 @@ def line(text, limit=200):
     return ''.join(c if c.isprintable() else '?' for c in str(text))[:limit]
 
 
-def quote(text, limit=3000):
-    text = (text or '').strip()
-    if len(text) > limit:
-        text = text[:limit] + f'\n[… truncated: {len(text)} characters in total]'
-    return '\n'.join('    │ ' + line(x, limit) for x in text.splitlines())
+def quote(text):
+    """The whole text of a mail: its end holds the sources and what remains to be done."""
+    return '\n'.join('    │ ' + line(x, None) for x in (text or '').strip().splitlines())
 
 
 def power(st):

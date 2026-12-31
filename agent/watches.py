@@ -10,8 +10,9 @@ import time
 import containers
 import frame
 from base import (
-    CONF, DATA, GATEWAY_CODE, NAME, ROOT, WATCH_CODE, TimedOut, load_json, log, md_code, now, parse_json_block,
-    save_json, shown, tr)
+    CONF, DATA, GATEWAY_CODE, NAME, SKILLS, WATCH_CODE, TimedOut, load_json, log, md_code, now, parse_json_block,
+    save_json, shown, tr, usable_apis)
+from threads import journal, load_thread, save_thread
 
 FOLDER = f'{DATA}/watches'
 UNREADABLE_AFTER = 3                      # failed runs in a row before the person is told
@@ -29,8 +30,8 @@ TEMPLATES = {   # written in advance: the runs and their mails go without Claude
     },
     'link': {'fr': ', avec un lien vers {host}', 'en': ', with a link to {host}'},
     'reminder': {
-        'fr': "**En attente de votre accord** : la surveillance « {title} », toutes les {every} min jusqu'au {until}. "
-              "Pour la lancer, dites-le en réponse à ce mail.",
+        'fr': "**En attente d'un accord** : la surveillance « {title} », toutes les {every} min jusqu'au {until}. "
+              "Pour la lancer, il suffit de répondre à ce mail en le disant.",
         'en': '**Awaiting your approval**: the watch "{title}", every {every} min until {until}. To start it, say so '
               'in reply to this mail.',
     },
@@ -91,10 +92,12 @@ def problems(st, spec):
     if wrong:
         return wrong
     every_min, max_days, max_active = limits()
-    src, apis = spec['source'], CONF['research'].get('apis') or {}
-    api = apis.get(src['api'])
-    if not api or not os.path.exists(api['key_file']):
+    src = spec['source']
+    api = usable_apis().get(src['api'])
+    if not api:
         return [f'the API {src["api"]} is not available here']
+    if api.get('paid'):                       # nobody would see what it spends (docs/adr/0043)
+        return [f'each call to {src["api"]} costs money: it cannot be watched']
     if src.get('method', 'GET') not in [m.upper() for m in api.get('methods', ['GET'])]:
         return [f'{src.get("method")} is not allowed on {src["api"]}']
     if not GATEWAY_CODE.path_allowed({'paths': api['paths']}, src['path']):
@@ -174,48 +177,44 @@ def md_text(text):
     return WATCH_CODE.clean(text)
 
 
-def decisions(st, m):
-    """Before Claude reads a mail of a research thread: does it approve the watch offered, or ask to stop those that
-    run? Returns the facts to tell Claude."""
-    out, running = '', active_watches(st)
-    if st['offer']:
-        ok, why = frame.approved(st, m)
-        if ok:
-            w = frame.apply_offer(st)
-            out = (f"The script started the watch {w['id']} ({md_text(w['spec']['title'])}): every "
-                   f"{w['spec']['every_minutes']} min until {w['spec']['until']}. Confirm it briefly. ")
-        else:
-            out = f'The watch you offered has not been started: {why} '
-    if running and m.sender == st['sender']:
-        # Stopping only removes an effect: no offer is needed, but the person's own words are.
-        res = frame.judge(m.text,
-                          f'{NAME} is running {len(running)} watch(es) for the user: a request repeated for them, '
-                          'and a mail when there is something to tell.',
-                          'stop = true only if this reply clearly asks to stop them.', '{"stop": true | false}')
-        log('judge', st['id'], f'watch stop={res.get("stop")}')
-        if res.get('stop') is True:
-            for w in running:
-                stop(st, w, 'stopped at the request of the person')
-            out += 'The script stopped the watches of this thread at their request. Confirm it briefly. '
-    return out
+def stopped(st, m):
+    """Before Claude reads a mail of a research thread: does it ask to stop the watches that run? Returns the facts to
+    tell Claude."""
+    running = [w for w in active_watches(st) if w.get('by') != m.mid]          # not the one that it has just started
+    if not running or m.sender != st['sender'] or m.brief:                     # a brief is not their words
+        return ''
+    # Stopping only removes an effect: no offer is needed, but the person's own words are.
+    res = frame.judge(m.text,
+                      f'{NAME} is running {len(running)} watch(es) for the user: a request repeated for them, '
+                      'and a mail when there is something to tell.',
+                      'stop = true only if this reply clearly asks to stop them.', '{"stop": true | false}',
+                      st['sender'])
+    log('judge', st['id'], f'watch stop={res.get("stop")}')
+    if res.get('stop') is not True:
+        return ''
+    for w in running:
+        stop(st, w, 'stopped at the request of the person')
+    return ('The script stopped the watches of this thread at their request. Confirm it, and deal with the rest of '
+            'their mail. ')
 
 
 def start(st, offer):
     """The actuator: the watch carries the id of its offer, so that starting it twice writes the same one."""
     spec = offer['what']
     w = {'id': f'{st["id"]}-{offer["id"]}', 'thread': st['id'], 'sender': st['sender'], 'spec': spec,
-         'status': 'active', 'started': now(),
+         'status': 'active', 'started': now(), 'by': offer['approved']['mid'],
          'next_at': 0, 'items': None, 'failures': 0, 'runs': 0}
     save_watch(w)
-    frame.journal(st, 'event', text=f'watch {w["id"]} started: {spec["title"]}')
+    journal(st, 'event', text=f'watch {w["id"]} started: {spec["title"]}')
     log('watch started', w['id'])
-    return w
+    return (f"The script started the watch {w['id']} ({md_text(spec['title'])}): every {spec['every_minutes']} min "
+            f"until {spec['until']}. Confirm it, and deal with the rest of their mail.")
 
 
 def stop(st, w, why):
     w['status'], w['ended'] = 'stopped', now()
     save_watch(w)
-    frame.journal(st, 'event', text=f'watch {w["id"]} {why}')
+    journal(st, 'event', text=f'watch {w["id"]} {why}')
     log('watch stopped', w['id'], why)
 
 
@@ -234,7 +233,7 @@ def run_once(spec):
     zone = containers.zones()['online']
     try:
         r = containers.run_container('--network', zone.network, *zone.kernel, *containers.SIDECAR, *zone.options,
-                                     '-v', f'{ROOT}/agent/skills/watch/watch_check.py:/watch_check.py:ro',
+                                     '-v', f'{SKILLS}/watch/watch_check.py:/watch_check.py:ro',
                                      CONF['research']['image'], *zone.before, 'python3', '-I', '/watch_check.py',
                                      '--run', json.dumps(spec), command=zone.docker, timeout=180)
     except TimedOut as e:                     # this watch failed: the others go on
@@ -289,7 +288,7 @@ def write_mail(st, w, event, items):
                                                          n=w.get('failures', 0)),
         items=lines, link=link)
     frame.reply(st, body)
-    frame.journal(st, 'event', text=f'watch {w["id"]}: {event}')
+    journal(st, 'event', text=f'watch {w["id"]}: {event}')
     log('watch alert', w['id'], event, f'{len(items)} item(s)')
 
 
@@ -309,7 +308,7 @@ def check_watches(may_ask):
 def check_watch(w, may_ask):
     spec = w['spec']
     if w['sender'] not in CONF['senders'] or not may_ask(w['sender']):
-        stop(frame.load_thread(w['thread']), w, 'stopped: this person may no longer ask for a research')
+        stop(load_thread(w['thread']), w, 'stopped: this person may no longer ask for a research')
         return
     if datetime.date.today() > datetime.date.fromisoformat(spec['until']):
         w['next_at'] = time.time() + spec['every_minutes'] * 60
@@ -339,7 +338,7 @@ def check_watch(w, may_ask):
 def tell(w, events):
     """The mails of a run, in the watch's thread: the thread is read and written only when there is one."""
     if events:
-        st = frame.load_thread(w['thread'])
+        st = load_thread(w['thread'])
         for event, items in events:
             write_mail(st, w, event, items)
-        frame.save_thread(st)
+        save_thread(st)

@@ -19,7 +19,7 @@ import sys
 import threading
 import time
 
-KEPT = ('type', 'subtype', 'is_error', 'result', 'session_id', 'num_turns')
+KEPT = ('type', 'subtype', 'is_error', 'result', 'session_id', 'num_turns', 'total_cost_usd')
 
 
 def feed(path, out, pause=0.3):

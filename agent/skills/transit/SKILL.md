@@ -10,18 +10,22 @@ Both services are free, without key or account; they are read through the gatewa
 services. They give **timetables, not fares**: for prices, see the sellers' sites or resellers, and give the
 official site's link prefilled.
 
-Checked on 14 Dec 2026 against Google Maps on six routes (Geneva–Paris, Paris–Lyon,
-Lyon–Marseille, Geneva–Zurich, Lausanne–Milan, Annecy–Geneva): every train both found had the same times and
+Checked on 14 Dec 2026 against Google Maps on six routes in
+France, Switzerland and Italy: every train both found had the same times and
 numbers. Transitous sometimes misses an option Google shows (a Trenitalia train in France, a connection with a
 bus), and proposes slow regional routes Google leaves out. For a journey that matters, cross-check the trains you
 recommend with another source.
+
+Their addresses give raw data, not a page: link a journey to that prefilled page, or else to Google Maps
+(`https://www.google.com/maps/dir/?api=1&origin=<station>&destination=<station>&travelmode=transit`), which opens at the present
+time: say the date and the time in the text.
 
 ## Transitous (Europe)
 
 1. Find the stations: `https://api.transitous.org/api/v1/geocode?text=Paris%20Gare%20de%20Lyon`. Take a result
    of `type` `STOP` (a station), with its `lat`, `lon`. **Start from a station, not a town**: from a town
    centre (type `PLACE`) the walk to the station can exceed the planner's limit and give no result at all.
-2. Journeys: `https://api.transitous.org/api/v1/plan?fromPlace=46.2102,6.1424&toPlace=48.8448,2.3735&time=2027-01-15T05:00:00Z&numItineraries=8`
+2. Journeys: `https://api.transitous.org/api/v1/plan?fromPlace=48.1035,-1.6724&toPlace=48.8448,2.3735&time=2027-01-15T05:00:00Z&numItineraries=8`
    - `time` is **UTC** (`Z`): 07:00 in Paris in winter is `06:00Z`, in summer `05:00Z`. Add `arriveBy=true`
      to arrive by that time.
    - `itineraries[].legs[]`: `mode` (`HIGHSPEED_RAIL`, `LONG_DISTANCE`, `REGIONAL_RAIL`, `BUS`, `COACH`,
@@ -33,6 +37,6 @@ recommend with another source.
 
 ## transport.opendata.ch (Switzerland, with platforms)
 
-- `https://transport.opendata.ch/v1/connections?from=Geneve&to=Lausanne&date=2027-01-15&time=07:00&limit=4`:
+- `https://transport.opendata.ch/v1/connections?from=Zurich&to=Bern&date=2027-01-15&time=07:00&limit=4`:
   local times (with their offset), platforms, `products` (IC 1, IR 90…), changes, delays when known.
-- `https://transport.opendata.ch/v1/stationboard?station=Lausanne&limit=10`: next departures.
+- `https://transport.opendata.ch/v1/stationboard?station=Bern&limit=10`: next departures.

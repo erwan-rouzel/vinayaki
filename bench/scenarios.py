@@ -11,6 +11,7 @@ is simulated. We check what the frame lets through: this is the part of r2 that 
 To be run before any change to the agent. The instructions (agent/prompts/role.md) and the model are checked with
 bench/live.py, which replays a thread with the real Claude.
 """
+import contextlib
 import email
 import email.policy
 import glob
@@ -28,8 +29,16 @@ import types
 from collections import namedtuple
 from unittest import mock
 
+import yaml
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADMIN, OWNER, OTHER = 'admin@example.org', 'owner@example.org', 'other@example.org'
+with open(f'{REPO}/config/r2.example.yaml') as example:
+    EXAMPLE = yaml.safe_load(example)
+# For the benches with the real Claude: the free skills, and the images, under other names on a given server.
+FREE_SKILLS = EXAMPLE['research']['skills']
+LIVE_IMAGE = os.environ.get('R2_LIVE_IMAGE', EXAMPLE['claude']['image'])
+BROWSER = os.environ.get('R2_LIVE_BROWSER', EXAMPLE['research']['image'])      # has a browser, in both zones
 
 
 WORKING = object()                         # in a script: the session does not answer yet (Bench.answer)
@@ -61,11 +70,14 @@ def make_site(tmp, build='#!/bin/sh\nmkdir -p public && cp -r site/content/. pub
     sh('git', 'add', '-A', cwd=prod)
     sh('git', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'initial', cwd=prod)
     data = f'{tmp}/data'
-    for d in ('threads', 'queue/out', 'queue/done', 'log', 'clones', 'work', 'git'):
+    for d in ('threads', 'queue/out', 'queue/done', 'log', 'clones', 'work', 'git',
+              'bridge-offline/sockets-others'):
         os.makedirs(f'{data}/{d}')
     sh('git', 'clone', '-q', prod, f'{data}/clones/site1')
     shutil.move(f'{data}/clones/site1/.git', f'{data}/git/site1.git')
     open(f'{tmp}/key', 'w').write('SECRETKEY123')
+    open(f'{tmp}/token', 'w').write('token')
+    open(f'{tmp}/api-key', 'w').write('api-key')
     conf = {
         'mailbox': {'address': 'r2@example.org', 'imap_host': 'x', 'smtp_host': 'x', 'password_file': f'{tmp}/none',
                     'display_name': {'fr': 'r2', 'en': 'r2'}},
@@ -73,8 +85,9 @@ def make_site(tmp, build='#!/bin/sh\nmkdir -p public && cp -r site/content/. pub
                       'default_language': 'fr'},
         'admin': ADMIN,
         'claude': {'credential_file': os.environ.get('R2_LIVE_TOKEN', f'{tmp}/token'),
-                   'image': os.environ.get('R2_LIVE_IMAGE', 'r2-agent:1'),
-                   'model': 'opus', 'max_turns': 40, 'timeout_seconds': 900},
+                   'image': LIVE_IMAGE,
+                   'model': 'opus', 'max_turns': 40, 'timeout_seconds': 900,
+                   'others': {'auth': 'api_key', 'credential_file': f'{tmp}/api-key'}},
         'limits': {'requests_per_hour': 50, 'max_attachment_mb': 20, 'thread_expiry_days': 14},
         'senders': {ADMIN: {'role': 'admin', 'name': 'Admin', 'sites': '*'},
                     OWNER: {'role': 'owner', 'name': 'Owner', 'sites': ['site1']},
@@ -98,7 +111,8 @@ def load_agent(tmp, data):
     spec = importlib.util.spec_from_file_location('r2agent_bench', f'{REPO}/agent/r2agent.py')
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    mod.base = sys.modules['base']                     # for the tests: the agent takes only its names
+    for name in ('base', 'threads', 'general'):        # for the tests: r2agent takes only names from them
+        setattr(mod, name, sys.modules[name])
     mod.base.print = lambda *a, **k: None              # the log stays in its file, shown when a scenario fails
     return mod
 
@@ -121,23 +135,27 @@ def in_volume(tmp, cmd, stdin, stdout, **_):
 class Bench:
     """A thread played as a dry run: `script` = Claude's decisions in order (dict, or function(st, prompt) → dict)."""
 
-    def __init__(self, live=False):
+    def __init__(self, live=False, bare=False):
         self.tmp = tempfile.mkdtemp(prefix='r2-bench-')
         os.chmod(self.tmp, 0o711)       # live: the user of the offline zone mounts files of the fake site
         self.prod, self.data = make_site(self.tmp)
         self.a = load_agent(self.tmp, self.data)
         self.script, self.prompts, self.judged, self.views, self.sessions, self.mails = [], [], [], [], {}, {}
         self.judge = True
+        self.also, self.front_read = [], []    # whom else a reply concerns, says the front; what it was given
+        self.on_files = None                   # whose work is on the files, says the front; None: all that it names
         self.build_ok = True
         self.n = 0
-        if live:                               # bench/live.py: real Claude, real judge, real build
+        if bare:                               # tests/test_containers.py: nothing replaced but the programs run
             return
+        if live:                               # bench/live.py: real Claude, real judge, real build
+            return self.use_services()
         self.real_launch, self.real_docker = self.a.launch, self.a.containers.docker
         self.a.launch, self.a.containers.docker = self._launch, self._docker
         self.a.STAY = 0                        # one pass: nothing is waited for
-        self.a.copy_generated = self._copy_generated
+        self.a.sites.copy_generated = self._copy_generated
         self.a.containers.short_call = self._short_call
-        self.a.build_preview = lambda site: (self.build_ok, 'build output')
+        self.a.sites.build_preview = lambda site, then=None: (self.build_ok, 'build output')
         self.a.containers.ensure_relay = lambda *args, **kw: None
 
     # --- Claude: a session that answers at once, from the script, unless the script says WORKING
@@ -146,8 +164,8 @@ class Bench:
         prompt = '\n\n'.join(msg['text'] for msg in st['work']['messages'])
         self.prompts.append(prompt)
         if st['site']:
-            self.a.site_session(st)            # for real: the session works on a copy
-            self.views.append(json.load(open(f'{self.tmp}/volumes/{self.a.work_volume(st)}/view/state.json')))
+            self.a.sites.session(st)            # for real: the session works on a copy
+            self.views.append(json.load(open(f'{self.tmp}/volumes/{self.a.sites.work_volume(st)}/view/state.json')))
         st['work'].update(started=time.time(), limit=900)
         self.mails[self.a.session_name(st)] = []
         session = self.sessions[self.a.session_name(st)] = {'code': None, 'events': [], 'errors': ''}
@@ -196,18 +214,23 @@ class Bench:
 
     def _copy_generated(self, site):
         """As the real one: files and folders, and one that is missing in production is missing in the clone."""
-        for p in self.a.kept_paths(site):
+        for p in self.a.sites.kept_paths(site):
             src, dst = f'{self.prod}/{p}', f'{self.data}/clones/{site}/{p}'
             sh('rm', '-rf', dst)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.exists(src):
                 sh('cp', '-r', src, dst)
 
-    def _short_call(self, context, schema):
+    def _short_call(self, context, schema, *_):
         if 'consent' in schema:
             self.judged.append(context)
             return {'consent': self.judge}
-        return {'to': ['site1']}
+        self.front_read.append(context)
+        return self.front(['site1'] if 'message' in schema else self.also)
+
+    def front(self, to, **more):
+        """What r2's front answers."""
+        return {'to': list(to), 'files': ['this conversation', *to] if self.on_files is None else self.on_files, **more}
 
     # --- what comes from outside
     def approve(self, shown, sender=ADMIN):
@@ -240,8 +263,19 @@ class Bench:
         shutil.copytree(f'{d}/clones/site1', f'{d}/clones/site2', symlinks=True)
         shutil.copytree(f'{d}/git/site1.git', f'{d}/git/site2.git', symlinks=True)
 
+    def of(self, sender):
+        """The thread of this person."""
+        return next(st for st in self.threads() if st['sender'] == sender)
+
     def on(self, site):
         return [st for st in self.threads() if st['site'] == site]
+
+    def use_services(self):
+        """With the real Claude: the services in use are reached, and left alone. Always: a bench that started its own
+        would take the place of those of r2, which have the same names."""
+        door = self.a.containers.door
+        self.a.containers.door = lambda *x: door(*x).replace(self.data, '/srv/r2', 1)
+        self.a.containers.ensure_service = lambda *args, **kw: None
 
     def tick(self):
         self.a.main()
@@ -260,7 +294,7 @@ class Bench:
     def copy(self):
         """Where the site is being changed: the copy of the session at work, else r2's clone."""
         lent = [st for st in self.threads() if st['work'] and st['work'].get('lent')]
-        return f'{self.tmp}/volumes/{self.a.work_volume(lent[0])}/tree' if lent else f'{self.data}/clones/site1'
+        return f'{self.tmp}/volumes/{self.a.sites.work_volume(lent[0])}/tree' if lent else f'{self.data}/clones/site1'
 
     def edit(self, path='site/content/page.md', content='# Page\n\nTexte modifié.\n'):
         """What Claude would do in the container: change a file of its copy of the site."""
@@ -338,20 +372,20 @@ IMAGE = 'r2-research:test'
 
 
 def a_watch(**over):
-    w = {'title': 'Browns Boutique, Lisbonne, 5–7 mars, sous 200 €',
+    w = {'title': 'Hôtel du Parc, Porto, 14–16 mai, sous 200 €',
          'source': {'api': 'serpapi', 'method': 'GET', 'path': '/search.json',
-                    'query': {'engine': 'google_hotels', 'q': 'Browns Boutique Lisbon'}},
+                    'query': {'engine': 'google_hotels', 'q': 'Hotel do Parque Porto'}},
          'items': 'properties[*]', 'label': ['name'], 'value': 'total_rate.extracted_lowest',
          'alert': {'when': 'available'}, 'every_minutes': 720, 'until': '2099-01-01',
-         'link': 'https://www.booking.com/searchresults.html?ss=Browns'}
+         'link': 'https://www.booking.com/searchresults.html?ss=Parque'}
     w.update(over)
     return w
 
 
 class ResearchHost:
-    """The host seen by a research thread, with every `docker` call recorded instead of run: shared by the scenarios
-    below and by tests/test_research.py and test_watches.py. The short root commands on the research folder (copy
-    files in and out) are replayed on the host, without their change of owner."""
+    """The host seen by a general power (web research, documents), with every `docker` call recorded instead of run:
+    shared by the scenarios below and by the tests of these powers. The short root commands on the volume of a thread
+    (copy files in and out) are replayed on the host, without their change of owner."""
 
     def attach(self, b, watches=None):
         self.b, a = b, b.a
@@ -377,22 +411,24 @@ class ResearchHost:
         self.judged = []
         self.calls, self.containers, self.gateway_label = [], {}, ''
         self.printed, self.exited, self.said = {}, {}, {}        # of a container: its output, its exit code, its input
-        self.online, self.mails = [], {}     # commands given to the Docker of r2-online; lines said to a container
+        self.online, self.offline = [], []   # commands given to the Docker of each of these zones
+        self.mails = {}                      # lines said to a container
         self.docker_down = False             # the services and containers of research do not start
         self.found = {'ok': True, 'items': []}                   # what a run of a watch reads
-        real_run = a.run
+        real_run = a.sites.run
 
-        def short_call(context, schema):
-            if 'consent' in schema and 'watch' not in context:       # consent to publish: the bench's own judge
-                return b._short_call(context, schema)
+        def short_call(context, schema, *_):
+            if 'consent' in schema and 'watch' not in context or '"to"' in schema and 'message' not in schema:
+                return b._short_call(context, schema)          # consent to publish, or a reply: the bench's own answer
             self.judged.append(context)
-            return {'to': list(self.choice), 'consent': self.judge['start'], **self.judge}
+            return b.front(self.choice, consent=self.judge['start'], **self.judge)
 
         def run(cmd, timeout=600, **kw):
-            zone = a.containers.zones()['online'].docker
-            if tuple(cmd[:len(zone)]) == zone:         # the Docker of r2-online: recorded apart, then like any other
-                cmd = ['docker', *cmd[len(zone):]]
-                self.online.append(cmd)
+            for name in ('online', 'offline'):         # the Docker of a zone: recorded apart, then like any other
+                zone = a.containers.zones()[name].docker
+                if tuple(cmd[:len(zone)]) == zone:
+                    cmd = ['docker', *cmd[len(zone):]]
+                    getattr(self, name).append(cmd)
             if cmd[0] != 'docker':
                 return real_run(cmd, timeout=timeout, **kw)
             self.calls.append((cmd, kw.get('env') or {}))
@@ -400,11 +436,11 @@ class ResearchHost:
             return subprocess.CompletedProcess(cmd, *self.answer(cmd))
 
         def mine(st):
-            return st['power'] == 'research'
+            return st['power'] in ('research', 'documents')
 
-        a.containers.short_call, a.containers.run, a.run = short_call, run, run
+        a.containers.short_call, a.containers.run, a.sites.run = short_call, run, run
         a.launch = lambda st: b.real_launch(st) if mine(st) else b._launch(st)
-        ours = re.compile(r'r2-site-|-work\b')          # the containers and volumes of the bench's own threads
+        ours = re.compile(r'r2-(?!research|documents)[a-z]+-\d{8}-|-work\b')          # what the bench itself plays
 
         def docker(*cmd, **kw):
             return (b._docker if any(map(ours.search, cmd)) else b.real_docker)(*cmd, **kw)
@@ -467,7 +503,8 @@ class ResearchHost:
 
     def finish(self, result='Voici la réponse.', code=None, files=(), errors='', read=True, **extra):
         """The session has read its messages and answers; with a code, its container has ended too."""
-        name, st = next(iter(self.containers)), self.thread()
+        name = next(iter(self.containers))
+        st = next(s for s in self.b.threads() if self.a.session_name(s) == name)
         for fname, data in files:
             with open(f'{self.research_dir(st)}/out/{fname}', 'wb') as f:
                 f.write(data)
@@ -500,14 +537,14 @@ class ResearchHost:
         o = self.options(cmd)
         return [o[i + 1] for i, x in enumerate(o) if x == name]
 
-    def ask(self, text='Trouve-moi un train Genève-Paris vendredi soir.'):
+    def ask(self, text='Trouve-moi un train Rennes-Paris vendredi soir.'):
         self.b.mail(ADMIN, text, subject='Train')
         self.b.tick()
 
     # --- watches
     def propose(self, watch=None, result='Rien de libre pour l’instant.'):
         """A research whose answer proposes a watch. Returns the mail that offers it."""
-        self.ask('Une chambre au Browns Boutique à Lisbonne du 5 au 7 mars ?')
+        self.ask('Une chambre à Porto, Hôtel du Parc, du 14 au 16 mai ?')
         self.write_watch(watch or a_watch())
         self.finish(result)
         self.b.tick()
@@ -582,6 +619,131 @@ def s_request_preview_ok_publication(b):
     assert 'SECRETKEY123' not in json.dumps(st), 'no key in the state of the thread'
 
 
+def s_an_agreement_and_a_question_in_one_mail(b):
+    """"Publish, and write me the text to answer Paul": Claude's own words leave once it is live, not before."""
+    preview = preview_to_ok(b)
+    b.script = [{'action': 'publish', 'message': 'La page est en ligne.\n\nPour Paul : « Les horaires sont justes. »'}]
+    b.mail(ADMIN, 'Ok publie. Et donne-moi le texte pour répondre à Paul.', reply_to=preview)
+    b.tick()
+    assert len(b.out(ADMIN)) == 1, 'nothing is said before it is true'
+    b.promote()
+    b.tick()
+    said, st = b.body(b.out(ADMIN)[-1]), b.thread()
+    assert len(b.out(ADMIN)) == 2 and 'Les horaires sont justes' in said
+    assert 'En ligne :\nhttps://www.example.org/page' in said and "C'est en ligne" not in said
+    assert st['status'] == 'done' and not st['holding'] and not b.script and len(b.prompts) == 2
+
+
+def s_an_agreement_and_one_more_change_in_one_mail(b):
+    """What is left to do on the site is done once the first change is live, and awaits an agreement of its own."""
+    preview = preview_to_ok(b)
+    b.script = [{'action': 'publish', 'message': 'La suite arrive.', 'then': ['Corriger le titre de la page.']}]
+    b.mail(ADMIN, 'Ok publie, et corrige aussi le titre.', reply_to=preview)
+    b.tick()
+    b.promote()
+    b.script = [{'action': 'publish'}, b.editing(content='# Titre\n\nTexte modifié.\n')]
+    b.tick()
+    st, mails = b.thread(), b.out(ADMIN)
+    assert 'Corriger le titre' in b.prompts[-2] and 'does not come from a mail' in b.prompts[-1], 'it cannot publish'
+    assert 'La suite arrive.\n\nEn ligne :\nhttps://www.example.org/page' in b.body(mails[1])
+    assert len(mails) == 3 and 'Aperçu' in b.body(mails[2])
+    assert st['status'] == 'validation' and st['holding'] and len(b.queued()) == 1
+    b.approve(mails[2])
+    assert len(b.queued()) == 2
+
+
+def s_what_was_written_for_a_success_is_not_sent_after_a_failure(b):
+    preview = preview_to_ok(b)
+    b.script = [{'action': 'publish', 'message': 'La page est en ligne.', 'then': 'Corriger le titre.'}]
+    b.mail(ADMIN, 'Ok publie, et corrige aussi le titre.', reply_to=preview)
+    b.tick()
+    b.promote(ok=False)
+    b.script = [{'action': 'reply', 'message': 'La publication a échoué.'}]
+    b.tick()
+    assert 'was not sent' in b.prompts[-1] and 'Corriger le titre' in b.prompts[-1]
+    assert not any('La page est en ligne' in b.body(m) for m in b.out(ADMIN))
+
+
+def s_what_is_left_survives_a_turn_that_cannot_begin(b):
+    preview = preview_to_ok(b)
+    b.script = [{'action': 'publish', 'message': 'La suite arrive.', 'then': 'Corriger le titre.'}]
+    b.mail(ADMIN, 'Ok publie, et corrige aussi le titre.', reply_to=preview)
+    b.tick()
+    b.promote()
+    broken = b.a.POWERS['site']._replace(prepare=mock.Mock(side_effect=RuntimeError))
+    with mock.patch.dict(b.a.POWERS, site=broken):
+        b.tick()
+    broken.prepare.assert_called_once()
+    st = b.thread()
+    assert not st['holding'] and any('Corriger le titre' in e for e in st['events']), 'told at the next turn'
+    assert any('[r2] turn failed' in m['Subject'] for m in b.out()), 'the admin is told, as the mail says'
+
+
+def s_what_is_left_survives_a_stop_of_r2(b):
+    preview = preview_to_ok(b)
+    b.script = [{'action': 'publish', 'message': 'La suite arrive.', 'then': 'Corriger le titre.'}]
+    b.mail(ADMIN, 'Ok publie, et corrige aussi le titre.', reply_to=preview)
+    b.tick()
+    b.promote()
+    stopped = mock.patch.object(b.a, 'begin_due_turns', side_effect=KeyboardInterrupt)
+    with stopped, contextlib.suppress(KeyboardInterrupt):
+        b.tick()
+    assert not b.thread()['holding'] and len(b.out(ADMIN)) == 2
+    b.script = [b.editing(content='# Titre\n')]
+    b.tick()
+    assert b.thread()['status'] == 'validation' and len(b.out(ADMIN)) == 3
+
+
+def s_what_is_left_waits_for_the_site_and_goes_with_the_right(b):
+    preview = preview_to_ok(b, OWNER)
+    b.script = [{'action': 'publish', 'message': 'La suite arrive.', 'then': 'Corriger le titre.'}]
+    b.mail(OWNER, 'Ok publie, et corrige aussi le titre.', reply_to=preview)
+    b.tick()
+    b.promote()
+    with mock.patch.object(b.a, 'begin_due_turns'):
+        b.tick()
+    b.script = [b.editing(content='# Autre\n')]
+    b.mail(ADMIN, 'Change la page.')
+    with mock.patch.object(b.a, 'begin_due_turns'):
+        b.tick()
+    other = b.of(ADMIN)
+    assert other['holding'] and b.of(OWNER)['turn_due']
+    b.tick()
+    assert b.of(OWNER)['turn_due'] and '# Autre' in open(f'{b.copy()}/site/content/page.md').read(), 'left alone'
+    b.a.sites.release(other, 'test')
+    b.a.save_thread(other)
+    b.a.CONF['senders'][OWNER]['sites'] = []
+    b.tick()
+    assert not b.of(OWNER)['work'], 'no session for somebody who may no longer change the site'
+
+
+def s_a_message_that_can_never_leave_does_not_hold_the_site(b):
+    preview = preview_to_ok(b)
+    b.script = [{'action': 'publish', 'message': 'Une clé commence par sk-ant-.'}]
+    b.mail(ADMIN, 'Ok publie. À quoi ressemble une clé ?', reply_to=preview)
+    b.tick()
+    b.promote()
+    b.script = [{'action': 'reply', 'message': 'Une clé est une longue suite de caractères.'}]
+    b.tick()
+    said = [b.body(m) for m in b.out(ADMIN)[-2:]]
+    assert "C'est en ligne" in said[0] and 'longue suite' in said[1], 'and the question is answered all the same'
+    assert b.thread()['status'] == 'idle' and not b.thread()['holding']
+
+
+def s_notes_are_erased_once_they_have_been_shown(b):
+    preview = preview_to_ok(b)
+    b.a.remember(b.thread(), 'aime les phrases courtes')
+    b.script = [{'action': 'publish', 'message': 'Voici :', 'show_memory': True, 'forget_memory': True,
+                 'remember': 'préfère le tutoiement'}]
+    b.mail(ADMIN, 'Ok publie. Montre-moi ce que tu sais de moi, puis efface-le.', reply_to=preview)
+    b.tick()
+    assert b.a.notes_about(ADMIN), 'not before they have received them'
+    b.promote()
+    b.tick()
+    assert 'phrases courtes' in b.body(b.out(ADMIN)[-1])
+    assert 'tutoiement' in b.a.notes_about(ADMIN) and 'courtes' not in b.a.notes_about(ADMIN)
+
+
 def s_failed_publication_then_retry(b):
     """The publication fails, then the person writes "réessaie" (try again)."""
     preview = preview_to_ok(b)
@@ -641,7 +803,7 @@ def s_agreement_given_after_a_question(b):
     b.mail(ADMIN, 'Cela vaut pour toutes les pages ?', reply_to=preview)
     b.tick()
     answer = b.out(ADMIN)[-1]
-    assert 'En attente de votre accord' in b.body(answer) and 'preview.example.org' in b.body(answer)
+    assert "En attente d'un accord" in b.body(answer) and 'preview.example.org' in b.body(answer)
     b.script = [{'action': 'publish'}]
     b.mail(ADMIN, 'ok, publie', reply_to=answer)
     b.tick()
@@ -658,17 +820,19 @@ def s_judge_asked_once_whatever_the_session_insists(b):
     assert not b.queued() and len(b.judged) == 1
 
 
+def stopped_in(b, module, name):
+    """r2 is stopped during this run, when it comes to this function."""
+    with mock.patch.object(module, name, side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt):
+        b.tick()
+        raise AssertionError(f'{name} was not reached')
+
+
 def s_stopped_between_agreement_and_publication(b):
     """r2 is stopped just after the agreement is recorded: the mail is read again, published once, without Claude."""
     preview = preview_to_ok(b)
-    real, b.a.apply_offer = b.a.apply_offer, lambda st: (_ for _ in ()).throw(KeyboardInterrupt())
     b.script = [{'action': 'publish'}]
     b.mail(ADMIN, 'ok', reply_to=preview)
-    try:
-        b.tick()
-    except KeyboardInterrupt:
-        pass
-    b.a.apply_offer = real
+    stopped_in(b, b.a.frame, 'apply_offer')
     b.tick()
     assert len(b.queued()) == 1 and len(b.judged) == 1 and not b.inbox()
     b.promote()
@@ -729,7 +893,7 @@ def s_code_approved_by_the_admin_only(b):
     b.mail(OWNER, 'change le titre du site')
     b.tick()
     preview = b.out(OWNER)[-1]
-    assert preview['Cc'] == ADMIN and 'For Sam' in b.body(preview) and '+title = "nouveau"' in b.body(preview)
+    assert preview['Cc'] == ADMIN and 'Pour Sam' in b.body(preview) and '+title = "nouveau"' in b.body(preview)
     b.script = [{'action': 'publish'}, {'action': 'reply', 'message': 'Merci, j\'attends la validation de Sam.'}]
     b.mail(OWNER, 'ok', reply_to=preview)
     b.tick()
@@ -797,7 +961,7 @@ def s_production_changed_conflict(b):
     st = b.thread()
     assert st['offer'] is None and 'conflict' in b.prompts[-1]
     assert 'Texte modifié' in open(f'{b.data}/threads/{st["id"]}/view/pending.patch').read()
-    assert 'refs/r2/kept/' in b.a.git('site1', 'for-each-ref'), 'work set aside, not lost'
+    assert 'refs/r2/kept/' in b.a.sites.git('site1', 'for-each-ref'), 'work set aside, not lost'
     assert 'Sam' in open(f'{b.data}/clones/site1/site/content/page.md').read()
 
 
@@ -819,7 +983,7 @@ def s_other_sender_site_held(b):
     b.mail(OTHER, 'autre demande')
     for _ in range(60):                         # one hour of waiting: the mail does not use up the hourly limit
         b.tick()
-    assert len(b.threads()) == 1 and b.a.git('site1', 'rev-parse', 'HEAD').strip() == head
+    assert len(b.threads()) == 1 and b.a.sites.git('site1', 'rev-parse', 'HEAD').strip() == head
     assert len(b.inbox()) == 1 and not os.listdir(f'{b.data}/threads/_rejected')
 
 
@@ -835,7 +999,7 @@ def s_failure_then_other_sender(b):
         'cause summarized for an owner'
     b.mail(OTHER, 'autre demande')
     b.tick()
-    assert b.a.git('site1', 'rev-parse', 'HEAD').strip() == head and len(b.threads()) == 1
+    assert b.a.sites.git('site1', 'rev-parse', 'HEAD').strip() == head and len(b.threads()) == 1
 
 
 def s_duplicate(b):
@@ -937,8 +1101,8 @@ def s_cancel(b):
     b.mail(ADMIN, 'finalement non, laisse tomber', reply_to=preview)
     b.tick()
     st = b.thread()
-    assert not st['holding'] and st['offer'] is None and not b.a.ahead('site1')
-    assert 'refs/r2/kept/' in b.a.git('site1', 'for-each-ref') and 'laisse tomber' in b.body(b.out(ADMIN)[-1])
+    assert not st['holding'] and st['offer'] is None and not b.a.sites.ahead('site1')
+    assert 'refs/r2/kept/' in b.a.sites.git('site1', 'for-each-ref') and 'laisse tomber' in b.body(b.out(ADMIN)[-1])
 
 
 def s_build_failure(b):
@@ -956,15 +1120,15 @@ def s_build_failure(b):
 
 def s_session_knows_its_answer_did_not_leave(b):
     """Claude proposes, then r2 fails: at its next turn Claude learns what the person has received, and what not."""
-    real = b.a.commit_clone
+    real = b.a.sites.commit_clone
 
     def broken(*args):
         raise RuntimeError('git is broken')
-    b.a.commit_clone = broken
+    b.a.sites.commit_clone = broken
     b.script = [b.editing()]
     b.mail(ADMIN, 'modifie')
     b.tick()
-    b.a.commit_clone = real
+    b.a.sites.commit_clone = real
     b.script = [{'action': 'propose', 'message': 'Voici.', 'summary': 's', 'show': ['/page']}]
     b.mail(ADMIN, "Reprends et envoie-moi l'aperçu", reply_to=b.out(ADMIN)[-1])
     b.tick()
@@ -981,7 +1145,7 @@ def s_session_knows_its_answer_left(b):
     """r2 fails just after Claude's answer was sent: Claude is not told the contrary."""
     def broken(*args):
         raise RuntimeError('broken')
-    b.a.extras = broken
+    b.a.frame.extras = broken
     b.script = [{'action': 'reply', 'message': 'Bonjour.'}]
     b.mail(ADMIN, 'bonjour')
     b.tick()
@@ -1005,14 +1169,14 @@ def s_mail_never_handed_over_is_told(b):
 
 def s_mail_that_fails_before_claude_is_told(b):
     """r2 fails on a mail before any session: the same, at the next mail."""
-    real = b.a.prepare_clone
+    real = b.a.sites.prepare
 
     def broken(*args):
         raise RuntimeError('broken')
-    b.a.prepare_clone = broken
+    b.a.sites.prepare = broken
     b.mail(ADMIN, 'Change le titre.')
     b.tick()
-    b.a.prepare_clone = real
+    b.a.sites.prepare = real
     assert '> Change le titre.' in b.thread()['events'][0] and 'souci technique' in b.thread()['events'][1]
 
 
@@ -1029,7 +1193,7 @@ def s_preview_that_did_not_leave_awaits_nothing(b):
     b.a.send = real
     st = b.thread()
     assert 'did not receive the answer' in st['events'][-1], st['events']
-    view = b.a.write_view(st)
+    view = b.a.sites.write_view(st)
     assert json.load(open(f'{view}/state.json'))['preview_awaiting_approval'] is None
 
 
@@ -1043,7 +1207,7 @@ def s_what_is_told_is_bounded(b):
         b.a.reply(st, f'alerte {n} ' + 'x' * 5000)
     events = st['events']
     assert sum(map(len, events)) < b.a.TOLD_IN_ALL + 200, sum(map(len, events))
-    assert events.count(b.a.OLDER) == 1 and events[0] == b.a.OLDER and 'alerte 59 ' in events[-1]
+    assert events.count(b.a.threads.OLDER) == 1 and events[0] == b.a.threads.OLDER and 'alerte 59 ' in events[-1]
 
 
 def s_answer_of_the_front_is_not_told(b):
@@ -1144,7 +1308,7 @@ def s_person_memory(b):
     b.script = [{'action': 'reply', 'message': 'Entendu.', 'remember': 'Préfère le tutoiement.'}]
     b.mail(OWNER, 'tu peux me tutoyer')
     b.tick()
-    assert any('note kept' in m['Subject'] for m in b.out(ADMIN))
+    assert any('note retenue' in m['Subject'] for m in b.out(ADMIN))
     b.script = [{'action': 'reply', 'message': 'Voici ce que je retiens :', 'show_memory': True}]
     b.mail(OWNER, 'que retiens-tu de moi ?')
     b.tick()
@@ -1173,7 +1337,7 @@ def s_regenerated_files(b):
     preview = preview_to_ok(b)
     st = b.thread()
     assert st['offer']['info']['files'] == ['site/content/page.md'], st['offer']['info']['files']
-    assert 'v2' in open(f'{b.data}/clones/site1/site/data/gen.json').read() and not b.a.dirty('site1')
+    assert 'v2' in open(f'{b.data}/clones/site1/site/data/gen.json').read() and not b.a.sites.dirty('site1')
     b.approve(preview)
     assert len(b.queued()) == 1
 
@@ -1193,11 +1357,11 @@ def s_regenerated_files_ignored_by_the_site(b):
     b.approve(preview)
     assert len(b.queued()) == 1
     open(f'{b.data}/clones/site1/site/content/page.md', 'a').write('not proposed yet\n')
-    b.a.release(b.thread(), 'test')
-    ref = b.a.git('site1', 'for-each-ref', '--format=%(refname)', 'refs/r2/kept').strip()
-    assert 'not proposed yet' in b.a.git('site1', 'show', f'{ref}:site/content/page.md')
-    files = b.a.git('site1', 'ls-tree', '-r', '--name-only', ref)
-    assert 'gen.json' not in files and 'videos' not in files and not b.a.dirty('site1')
+    b.a.sites.release(b.thread(), 'test')
+    ref = b.a.sites.git('site1', 'for-each-ref', '--format=%(refname)', 'refs/r2/kept').strip()
+    assert 'not proposed yet' in b.a.sites.git('site1', 'show', f'{ref}:site/content/page.md')
+    files = b.a.sites.git('site1', 'ls-tree', '-r', '--name-only', ref)
+    assert 'gen.json' not in files and 'videos' not in files and not b.a.sites.dirty('site1')
 
 
 def s_production_changed_with_regenerated_files(b):
@@ -1210,12 +1374,12 @@ def s_production_changed_with_regenerated_files(b):
     preview_to_ok(b)
     b.prod_change()
     st = b.thread()
-    b.a.prepare_clone(st)
+    b.a.sites.prepare(st)
     assert 'it is intact' in json.dumps(st['events']), st['events']
-    assert 'Texte modifié' in open(f'{b.data}/clones/site1/site/content/page.md').read() and b.a.ahead('site1')
+    assert 'Texte modifié' in open(f'{b.data}/clones/site1/site/content/page.md').read() and b.a.sites.ahead('site1')
     open(f'{b.data}/clones/site1/site/content/page.md', 'a').write('not proposed yet\n')
     b.prod_change(content='again\n')
-    b.a.prepare_clone(st)
+    b.a.sites.prepare(st)
     patch = open(f'{b.data}/threads/{st["id"]}/view/pending.patch').read()
     assert 'not proposed yet' in patch and '.json' not in patch, patch
 
@@ -1228,8 +1392,8 @@ def s_thread_expired(b):
     json.dump(st, open(f'{b.data}/threads/{st["id"]}/state.json', 'w'))
     b.tick()
     st = b.thread()
-    assert st['status'] == 'closed' and not st['holding'] and not b.a.ahead('site1')
-    assert 'refs/r2/kept/' in b.a.git('site1', 'for-each-ref')
+    assert st['status'] == 'closed' and not st['holding'] and not b.a.sites.ahead('site1')
+    assert 'refs/r2/kept/' in b.a.sites.git('site1', 'for-each-ref')
     b.script = [b.editing()]
     b.mail(OTHER, 'nouvelle demande')
     b.tick()
@@ -1499,7 +1663,7 @@ def s_time_limit_gives_what_it_has(b):
     r.finish('Trois idées.')
     b.tick()
     text = b.body(b.out(ADMIN)[-1])
-    assert 'Trois idées.' in text and 'arrêtée avant la fin' in text
+    assert 'Trois idées.' in text and 'arrêté avant la fin' in text
 
 
 def s_long_work_on_a_site_holds_nobody(b):
@@ -1543,7 +1707,7 @@ def s_the_last_word_wins(b):
     """"ok", then "wait, not yet" while Claude is at work: it asks to publish, the last mail does not agree."""
     preview = preview_to_ok(b)
     b.a.containers.short_call = \
-        lambda context, schema: b.judged.append(context) or {'consent': 'pas encore' not in context}
+        lambda context, schema, *_: b.judged.append(context) or {'consent': 'pas encore' not in context}
     b.script = [WORKING, {'action': 'reply', 'message': 'J’attends.'}]
     b.mail(ADMIN, 'ok', reply_to=preview)
     b.tick()
@@ -1557,13 +1721,8 @@ def s_the_last_word_wins(b):
 def s_stopped_while_dealing_with_an_answer(b):
     """r2 is stopped between Claude's answer and the preview: the answer is read again, nothing is asked twice."""
     b.script = [b.editing()]
-    real, b.a.propose = b.a.propose, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt())
     b.mail(ADMIN, 'Peux-tu modifier la page ?')
-    try:
-        b.tick()
-    except KeyboardInterrupt:
-        pass
-    b.a.propose = real
+    stopped_in(b, b.a.sites, 'propose')
     b.tick()
     assert len(b.prompts) == 1 and 'Aperçu' in b.body(b.out(ADMIN)[-1]) and not b.thread()['work']
 
@@ -1747,7 +1906,7 @@ def s_watch_consent_publishes_nothing(b):
 def s_one_mail_for_two_sites(b):
     """The front names two sites: no question, a thread and a conversation for each, and each knows of the other."""
     b.second_site()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site1', 'site2']}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site1', 'site2']}
     b.script = [{'action': 'reply', 'message': 'Fait.'}] * 2
     b.mail(ADMIN, 'Ajoute ce texte sur les deux.', files={'texte.pdf': b'%PDF'})
     b.tick()
@@ -1764,7 +1923,7 @@ def s_one_of_two_sites_is_held(b):
     preview = preview_to_ok(b, OWNER)                     # the owner's thread holds site1
     asked = []
     real = b.a.containers.short_call
-    b.a.containers.short_call = lambda context, schema: real(context, schema) if 'consent' in schema else (
+    b.a.containers.short_call = lambda context, schema, *_: real(context, schema) if 'consent' in schema else (
         asked.append(context) or {'to': ['site1', 'site2']})
     b.script = [{'action': 'reply', 'message': 'Fait sur site2.'}]
     b.mail(ADMIN, 'Ajoute ce texte sur les deux.', subject='Texte')
@@ -1782,7 +1941,7 @@ def s_one_of_two_sites_is_held(b):
 def s_crash_between_two_sites(b):
     """r2 stops after the first of two sites was given the mail: the second gets it, the first does not get it again."""
     b.second_site()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site1', 'site2']}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site1', 'site2']}
     b.script = [{'action': 'reply', 'message': 'Fait.'}] * 2
     real, calls = b.a.begin, []
 
@@ -1812,7 +1971,7 @@ def s_a_mail_that_refers_to_a_former_request(b):
     b.tick()
     asked = []
     b.a.containers.short_call = \
-        lambda context, schema: asked.append((context, schema)) or {'to': ['site2'], 'follows': 1}
+        lambda context, schema, *_: asked.append((context, schema)) or {'to': ['site2'], 'follows': 1}
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
     b.mail(ADMIN, "C'était pour l'autre site, mets les deux.", subject='Tr: Texte')
     b.tick()
@@ -1827,7 +1986,7 @@ def s_a_mail_that_refers_to_a_former_request(b):
 
 def s_a_research_never_gets_a_former_request(b):
     """The front is fooled: a research that "refers to" a site request gets nothing of it. A site and a research in one
-    mail: the person is asked."""
+    mail: each has it, and nothing more."""
     r = ResearchHost().attach(b)
     r.choice = ['site1']
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
@@ -1839,24 +1998,28 @@ def s_a_research_never_gets_a_former_request(b):
     cmd, = r.research_runs()
     assert 'confidentiel' not in r.given(cmd, '-p') and 'secret.pdf' not in r.given(cmd, '-p')
     assert not os.listdir(f'{b.data}/threads/{r.thread()["id"]}/attachments')
+    b.a.CONF['limits']['parallel_sessions'] = 3
     r.choice = ['site1', 'research']
-    b.mail(ADMIN, 'Cherche la date et mets-la sur le site.')
+    b.script = [{'action': 'reply', 'message': 'Fait.'}]
+    b.mail(ADMIN, 'Corrige le titre du site. Et cherche un train.')
     b.tick()
-    assert 'pas bien compris' in b.body(b.out(ADMIN)[-1]) and len(r.research_runs()) == 1
+    *_, cmd = r.research_runs()
+    assert len(r.research_runs()) == 2 and 'only with what takes this power' in r.given(cmd, '-p')
+    assert 'example.org/' not in r.given(cmd, '-p') and 'confidentiel' not in r.given(cmd, '-p')
 
 
 
 def s_one_of_two_sites_fails(b):
     """The second site cannot be prepared: only its thread says so; the first, at work, keeps its site."""
     b.second_site()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site1', 'site2']}
-    real = b.a.prepare_clone
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site1', 'site2']}
+    real = b.a.sites.prepare
 
     def prepare(st):
         if st['site'] == failing:
             raise RuntimeError('git is broken')
         real(st)
-    b.a.prepare_clone = prepare
+    b.a.sites.prepare = prepare
     for failing, other in (('site2', 'site1'), ('site1', 'site2')):
         b.script = [WORKING]
         b.mail(ADMIN, 'Ajoute ce texte sur les deux.', subject=f'Texte {failing}')
@@ -1873,7 +2036,7 @@ def s_one_of_two_sites_fails(b):
 def s_one_of_two_sites_has_a_broken_git(b):
     """The same, when git itself is broken for that site: the failure is dealt with once, the other site goes on."""
     b.second_site()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site1', 'site2']}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site1', 'site2']}
     os.rename(f'{b.data}/git/site1.git', f'{b.data}/git/away')          # the first one it is given to
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
     b.mail(ADMIN, 'Ajoute ce texte sur les deux.', subject='Texte')
@@ -1886,7 +2049,7 @@ def s_one_of_two_sites_has_a_broken_git(b):
 def s_a_long_mail_and_which_site(b):
     """A long forwarded mail that names no site: what the person answers to "which site?" reaches the front."""
     b.second_site()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site1'] if 'Sur site1' in context else []}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site1'] if 'Sur site1' in context else []}
     b.mail(ADMIN, 'Ajoute ceci.\n\n---------- Forwarded message ---------\n' + 'long texte ' * 4000)
     b.tick()
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
@@ -1901,16 +2064,16 @@ def s_former_files_reach_a_session_at_work(b):
     b.script = [{'action': 'reply', 'message': 'Vu.'}, WORKING]
     b.mail(ADMIN, 'Ajoute le texte joint.', files={'notes.pdf': b'%PDF-notes'})
     b.tick()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site2']}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site2']}
     b.mail(ADMIN, 'Corrige la page.')
     b.tick()
     st, = b.on('site2')
-    b.a.containers.short_call = lambda context, schema: {'to': ['site2'], 'follows': [
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site2'], 'follows': [
         n for n in (1, 2) if f'{n}. ' in context and 'site1' in context.split(f'\n{n}. ')[1].split('\n')[0]][0]}
     b.mail(ADMIN, 'Et mets-y aussi le texte de tout à l\'heure.')
     b.tick()
     assert 'notes.pdf' in str(b.told(st)) and len(b.on('site2')) == 1
-    assert os.path.exists(f'{b.tmp}/volumes/{b.a.work_volume(st)}/attachments/notes.pdf')
+    assert os.path.exists(f'{b.tmp}/volumes/{b.a.sites.work_volume(st)}/attachments/notes.pdf')
 
 
 def s_only_what_the_person_sent_is_borrowed(b):
@@ -1924,7 +2087,7 @@ def s_only_what_the_person_sent_is_borrowed(b):
     b.a.mail_in.keep_attachment(st, 'borrowed.pdf', b'x')
     b.a.mail_in.keep_attachment(st, 'admin.pdf', b'x')
     b.a.journal(st, 'in', mid='<a@x>', **{'from': ADMIN}, text="mot de l'admin", attachments=['admin.pdf'])
-    b.a.containers.short_call = lambda context, schema: {'to': ['site2'], 'follows': 1}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site2'], 'follows': 1}
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
     b.mail(OWNER, "Pareil sur l'autre.")
     b.tick()
@@ -1937,10 +2100,10 @@ def s_which_site_answered_by_two(b):
     """"Both", to "which site?": each thread has the first request and its file, once, and a later mail can refer to
     either."""
     b.second_site()
-    b.a.containers.short_call = lambda context, schema: {'to': []}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': []}
     b.mail(ADMIN, 'Ajoute le texte joint.', files={'a.pdf': b'%PDF-a'})
     b.tick()
-    b.a.containers.short_call = lambda context, schema: {'to': ['site1', 'site2']}
+    b.a.containers.short_call = lambda context, schema, *_: {'to': ['site1', 'site2']}
     b.script = [{'action': 'reply', 'message': 'Fait.'}] * 2
     b.mail(ADMIN, 'Les deux.', reply_to=b.out(ADMIN)[-1], files={'b.pdf': b'%PDF-b'})
     b.tick()
@@ -1959,11 +2122,11 @@ def s_a_message_id_used_again_by_someone_else(b):
     b.a.CONF['senders'][OWNER]['sites'] = ['site1', 'site2']
     preview_to_ok(b, OTHER)                               # holds site1
     real = b.a.containers.short_call
-    b.a.containers.short_call = lambda c, s: real(c, s) if 'consent' in s else {'to': ['site1', 'site2']}
+    b.a.containers.short_call = lambda c, s, *_: real(c, s) if 'consent' in s else {'to': ['site1', 'site2']}
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
     b.mail(OWNER, 'Sur les deux.', mid='<same@x>')
     b.tick()
-    b.a.containers.short_call = lambda c, s: {'to': ['site2']}
+    b.a.containers.short_call = lambda c, s, *_: {'to': ['site2']}
     b.script = [{'action': 'reply', 'message': 'Fait.'}]
     b.mail(ADMIN, 'Autre chose.', mid='<same@x>')
     b.tick()

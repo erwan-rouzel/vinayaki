@@ -13,7 +13,10 @@ How r2 is run on the reference server, once set up as in [deployment.md](deploym
 | `/srv/r2/work/<site>/` | What the preview address shows: the built site, copied there by r2 only |
 | `/srv/r2/git/<site>.git` | Git directory of the clone: r2 alone runs git there |
 | `/srv/r2/threads/<id>/` | State of a conversation, received mails, journal (`journal.jsonl`) |
-| `/srv/r2/memory/<site>/` | Memory of the model for this site, kept from one conversation to the next |
+| `/srv/r2/memory/<site>/` | Memory of the model for this site with the admin, kept from one conversation to the next |
+| `/srv/r2/memory-shared/<site>/` | The same, with the others who look after the site |
+| `/srv/r2/threads/spending.json` | What the requests of each person have cost, month by month (an estimate) |
+| `~/.local/state/r2-people.json` | Who was given access by mail, in the site owner's home; r2 reads a copy, `queue/done/people.json` |
 | `/srv/r2/memory-people/` | What r2 remembers about each correspondent (written by the script, the admin is told) |
 | `/srv/r2/queue/` | Approved commits waiting for publication, and their results |
 | `/srv/r2/log/r2.log` | Log of the agent |
@@ -34,8 +37,8 @@ any time, with the detail of each check: `sudo -u r2 python3 -I /opt/r2/agent/pr
 
 After a change of the instructions (`agent/prompts/`) or of the model, also replay threads with the real model:
 copy `agent/` and `bench/` to a directory r2 can read, then, as r2,
-`R2_LIVE_TOKEN=<credential file> python3 bench/live.py`. `bench/front.py`, run the same way, replays the mails
-that r2 answers by itself or hands over.
+`R2_LIVE_TOKEN=<credential file> python3 bench/live.py`. Run the same way, `bench/front.py` replays the mails that r2 answers
+by itself or hands over, the replies and its own requests, and `bench/consent.py` tries the judge of agreements.
 
 ## Understanding what happened in a thread
 
@@ -69,8 +72,25 @@ one in progress is noted in `~/.local/state/r2-promote.pending-<site>.json`
 
 ## Common tasks
 
-- **Add a sender.** Add them under `senders` with their role and sites, after a test mail confirming that their
-  provider signs mails with DKIM for their domain.
+- **Open r2 to somebody** ([ADR-0044](adr/0044-access-is-managed-by-mail.md)). Once, before the first person:
+  1. in the Anthropic Console, create a workspace for r2 with a **monthly spending limit**, and an API key in it;
+  2. put the key in the file named by `claude.others.credential_file`, without it showing on the screen or in the history:
+     `sudo -u r2 sh -c 'umask 077; cat > /home/r2/.r2/claude-api-key'`, paste, Enter, then Ctrl-D;
+  3. a minute later the relays of the others run: check them with `sudo -n -u r2 python3 -I /opt/r2/agent/probe.py`.
+
+  Then, for each person:
+  1. check that the repositories of their sites, git history included, hold nothing that they may not read;
+  2. write to r2: "Give Marie, marie@example.com, access to www.example.org". Check the address in its answer, and agree by
+     replying. r2 gives you a text to send them;
+  3. have them write to r2, then **reply** to its answer: their provider must sign both
+     ([deployment.md](deployment.md), section 6). If r2 cannot trust their mail, it tells you why.
+- **Limit, suspend or remove somebody, or see who has access**: write it to r2. What is under way stops at the next
+  run, and unpublished work is set aside in git (`refs/r2/kept/`). If r2 no longer answers, stop the timer `r2-promote`, take
+  the person out of `~/.local/state/r2-people.json`, and start it again: it writes the copy that r2 reads.
+- **Somebody has used up their budget**: r2 tells you. Change `limits.monthly_usd_per_person` and deploy, or let the month
+  end. The hard limit is the one of the key, in the Anthropic Console.
+- **Set a person in the configuration instead** (no mail can then change them): add them under `senders` with their role and
+  sites, and deploy.
 - **Add a site.** Its build command, given `R2_OUTPUT`, must write the pages there and nothing else in the repository (no
   lock, no renaming of the served folder), apart from what `build_scratch` names. Declare it under `sites`, run its build
   by hand (below) and compare the pages, then create its preprod clone and its preview address
@@ -96,14 +116,23 @@ one in progress is noted in `~/.local/state/r2-promote.pending-<site>.json`
   it is safe: a folder is filled again by the next build, more slowly, and a file starts again from the copy of the
   repository. Delete it after a build was refused for what it left: what that build kept is still there, and the next
   build reads it.
-- **Sessions at work**: `limits.parallel_sessions` (2 by default) Claude sessions run at the same time, sites and research
+- **Sessions at work**: `limits.parallel_sessions` (2 by default) Claude sessions run at the same time, all powers
   together. While one works the agent stays, up to ten minutes in a row: `deploy.sh` waits for it.
 - **Update the images** (Debian's security fixes, Chromium included): build both under a candidate tag, run
   `image/check-browser.js` in the research one, under gVisor, give them to each Docker that runs them
   ([deployment.md](deployment.md), section 3), then change the tags. Keep the former images: going back is a change of tags.
   The base image, Claude Code and the browser tool are pinned in `image/Dockerfile.*`. When one of these versions changes,
-  run the live bench (above) on the candidate first, with `R2_LIVE_IMAGE=<its tag>`. A new model arrives this way too
+  run the live bench (above) on the candidate first, with `R2_LIVE_IMAGE=<its tag>`
+  (`R2_LIVE_BROWSER` for the one that has the browser). A new model arrives this way too
   ([ADR-0035](adr/0035-the-model-is-named-in-the-configuration.md)): `opus` is the latest one that this version knows.
+- **Pictures of the previews** (section `pictures` of the config; remove it to turn them off,
+  [ADR-0041](adr/0041-a-preview-is-looked-at-before-it-is-sent.md)). Those of a thread are in its `view/pictures/`, the last
+  ones only. If pictures of the site are missing in them, the web server probably serves these files from another folder:
+  declare it in `served_beside` of the site.
+- **Documents** (section `documents` of the config; remove it to turn the power off,
+  [ADR-0052](adr/0052-one-general-power-for-each-zone.md)). It runs in the offline zone, with the image of web research, which
+  that zone's Docker must have. `roles: [admin, owner]` opens it to the others, on their own credential. A skill for it is a folder in
+  `agent/skills/` and its name in `documents.skills`: it has no web, so nothing that calls an address.
 - **Web research** (section `research` of the config; remove it to turn the power off). It runs in the online zone, whose user and
   Docker are set up once by the administrator ([ADR-0016](adr/0016-the-online-zone.md)). Its image is updated with the
   others (above). The gateway (`r2-gateway`) is replaced at the next run when
@@ -111,9 +140,17 @@ one in progress is noted in `~/.local/state/r2-promote.pending-<site>.json`
   the daily limits hold, and its log, one file a month for a year, with every host a research reached and every API call
   (never what was searched, nor a key): `docker exec r2-gateway sh -c 'cat /state/*.log'`, as r2.
 - **Add a web API with a key.** Put the key in a file of r2's (mode 600), declare the API under `research.apis`
-  (upstream, read-only paths, where the key goes, calls a day) and write its skill in `agent/skills/<api>/SKILL.md`:
+  (upstream, read-only paths, where the key goes, calls a day; `max_body_mb` and `timeout_seconds` if it takes files or its
+  time) and write its skill in `agent/skills/<api>/SKILL.md`:
   what it gives and how to call `$R2_GATEWAY/<api>/<path>`. Then deploy: no code to change. The skill is
-  mounted read-only in the research container only when the key file exists.
+  mounted read-only in the research container only when the key file exists. Its `description` is read by every session and by
+  r2's front ([ADR-0049](adr/0049-every-power-knows-the-skills-of-the-others.md)): say what it does, when to think of it, and what
+  the person must know, then run `bench/front.py` again.
+- **Pictures** (`research.apis.images`, [ADR-0042](adr/0042-pictures-are-a-skill-of-the-online-power.md)). Create a key in
+  Google AI Studio, on a project of its own with billing (the image models have no free tier), set a monthly spend cap on
+  that project, and put the key in the `key_file` (r2's, mode 600). To turn them off, remove the file. If Google changes its API,
+  only `agent/skills/images/SKILL.md` is to change. So it is when a model comes or goes: the skill says which one to take, and
+  when ([ADR-0043](adr/0043-image-models-are-chosen-by-written-rules.md)).
 - **Add a free source** (no key): write `agent/skills/<name>/SKILL.md` and add the name to `research.skills`. It is
   read through the gateway like any page; nothing else to declare.
 - **Watches** (`research.watches`; remove it to turn them off). Claude proposes one in a research answer; the

@@ -10,8 +10,9 @@ gateway sees host and port, not the content); plain HTTP is forwarded.
 
 Web APIs with a key are reached at http://<gateway>/<api>/<path>: the gateway adds the key, which never enters the
 container. Each API is declared with its upstream, the paths and methods allowed (read-only ones: a key can do
-nothing else), where the key goes (a query parameter or a header) and a number of calls per day. Any key sent by the
-container is dropped; the key is masked in responses. Only a few request headers are passed on.
+nothing else, but spend for an API that is paid by the call), where the key goes (a query parameter or a header) and a
+number of calls per day. Any key sent by the container is dropped; the key is masked in responses. Only a few request
+headers are passed on. An API that takes files, or takes its time, is declared with its own limits (docs/adr/0042).
 
 Environment:
     GW_DENY             comma-separated networks to refuse on top of every non-public address (the server's own)
@@ -21,7 +22,7 @@ Environment:
                         again with the gateway) and its log, one file a month, for a year
     GW_APIS             optional, JSON: {"<api>": {"upstream": "https://...", "paths": ["/search.json", "/v1/*"],
                         "methods": ["GET"], "key_in": "query:api_key" or "header:X-Api-Key", "key_prefix": "",
-                        "daily_calls": 150}}
+                        "daily_calls": 150, "max_body_mb": 1, "timeout_seconds": 120}}
     GW_KEY_<API>        the key of each API (name in capitals); without it, the API answers 503
 
 Standard library only: it runs in the work image, read-only, as an unprivileged user.
@@ -50,8 +51,10 @@ DENIED = [ipaddress.ip_network(n.strip()) for n in os.environ.get('GW_DENY', '')
 HOP_BY_HOP = ('connection', 'keep-alive', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'upgrade')
 API_NAME = re.compile(r'^[a-z][a-z0-9_]{0,30}$')
 API_PATH = re.compile(r'^(/[A-Za-z0-9._~-]+)+/?$')       # no encoded characters, no empty segment
-PASSED_HEADERS = ('accept', 'accept-language', 'content-type')
+PASSED_HEADERS = ('accept', 'accept-language', 'api-revision', 'content-type')
 MAX_BODY = 1 << 20        # of a request, for an API or over plain HTTP: it is held in memory
+AT_ONCE = 3               # calls to an API whose requests can be larger: they are held in memory, and their answers
+API_LIMITS = {'max_body_mb': (1, 32), 'timeout_seconds': (120, 900)}      # of an API: by default, and at most
 NAT64 = ipaddress.ip_network('64:ff9b::/96')         # holds an IPv4 address, the one that is reached
 PUBLIC6 = ipaddress.ip_network('2000::/3')           # the only public IPv6 addresses there are: any other is refused
 TUNNELS = [ipaddress.ip_network(n) for n in ('2002::/16', '2001::/32')]       # of these, those that hold an IPv4 one
@@ -68,18 +71,28 @@ def are_paths(paths):
     return isinstance(paths, list) and bool(paths) and all(isinstance(p, str) and p.startswith('/') for p in paths)
 
 
+def limits_of(api):
+    """What an API may be sent and how long it may take, or None if it is badly declared."""
+    limits = {k: api.get(k, default) for k, (default, _) in API_LIMITS.items()}
+    return limits if all(type(v) is int and 0 < v <= API_LIMITS[k][1] for k, v in limits.items()) else None
+
+
 def load_apis(environ):
     """The declared APIs, each with its key. A malformed declaration stops the gateway (a mistake in the config)."""
     apis = {}
     for name, a in json.loads(environ.get('GW_APIS') or '{}').items():
         upstream = urllib.parse.urlsplit(a['upstream'])
         kind, _, where = a.get('key_in', 'query:api_key').partition(':')
+        limits = limits_of(a)
         if (not API_NAME.match(name) or upstream.scheme not in ('https', 'http') or not upstream.hostname
-                or kind not in ('query', 'header') or not where or not are_paths(a.get('paths'))):
+                or kind not in ('query', 'header') or not where or not are_paths(a.get('paths'))
+                or not limits):
             raise SystemExit(f'gateway: API {name!r} is badly declared')
+        large = limits['max_body_mb'] > API_LIMITS['max_body_mb'][0]
         apis[name] = {'upstream': upstream, 'paths': a['paths'],
                       'methods': [m.upper() for m in a.get('methods', ['GET'])], 'key_in': (kind, where),
                       'key_prefix': a.get('key_prefix', ''), 'daily': int(a.get('daily_calls', 100)),
+                      **limits, 'at_once': threading.BoundedSemaphore(AT_ONCE) if large else contextlib.nullcontext(),
                       'key': environ.get(f'GW_KEY_{name.upper()}', '').strip()}
     return apis
 
@@ -265,11 +278,11 @@ class Gateway(BaseHTTPRequestHandler):
         self.wfile.write(body)
         self.close_connection = True
 
-    def length(self):
-        """Declared size of the body, or None if it is not one that can be read: no size, or beyond MAX_BODY."""
+    def length(self, most=MAX_BODY):
+        """Declared size of the body, or None if it is not one that can be read: no size, or beyond the limit."""
         declared = self.headers.get('Content-Length') or '0'
         chunked = 'chunked' in self.headers.get('Transfer-Encoding', '').lower()
-        if chunked or not re.fullmatch('[0-9]{1,9}', declared) or int(declared) > MAX_BODY:
+        if chunked or not re.fullmatch('[0-9]{1,9}', declared) or int(declared) > most:
             return None
         return int(declared)
 
@@ -285,11 +298,17 @@ class Gateway(BaseHTTPRequestHandler):
         if not upstream_path:
             self.note(f'API REFUSED ({why})', name, path)
             return self.answer(403, f'Refused: {why}.\n'.encode())
-        length = self.length()
+        length = self.length(api['max_body_mb'] << 20)
         if length is None:
             self.note('API REFUSED (body)', name, path)
-            return self.answer(413, b'Request body refused.\n')
+            return self.answer(413, f'Request body refused: {api["max_body_mb"]} MB at most, size declared.\n'.encode())
+        with api['at_once']:
+            self.call(name, path, upstream_path, length)
+
+    def call(self, name, path, upstream_path, length):
+        api = APIS[name]
         body = self.rfile.read(length) if length else None
+        sent = len(body or b'')
         try:
             if not call_allowed(name):
                 self.note('API REFUSED (daily limit)', name, path)
@@ -304,8 +323,9 @@ class Gateway(BaseHTTPRequestHandler):
         u, key = api['upstream'], api['key'].encode()
         connection = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
         try:
-            conn = connection(u.hostname, u.port, timeout=120)
+            conn = connection(u.hostname, u.port, timeout=api['timeout_seconds'])
             conn.request(self.command, upstream_path, body=body, headers=headers)
+            body = None                       # sent: not held while the answer is awaited
             r = conn.getresponse()
             data = r.read().replace(key, b'***')
             status, content_type = r.status, r.getheader('Content-Type', 'application/octet-stream')
@@ -313,7 +333,7 @@ class Gateway(BaseHTTPRequestHandler):
         except (OSError, http.client.HTTPException) as e:
             self.note(f'API FAILED ({type(e).__name__})', name, path)
             return self.answer(502, f'{name} unreachable.\n'.encode())
-        self.note(f'api {status} (call {_calls[name]["calls"]} today)', name, path, len(body or b''), len(data))
+        self.note(f'api {status} (call {_calls[name]["calls"]} today)', name, path, sent, len(data))
         self.answer(status, data, content_type)
 
     def forward(self):

@@ -1,5 +1,5 @@
 // Run inside the research image when the images are updated: the browser tool opens a page, reads it and prints it to a
-// PDF, with Chrome's own sandbox on and the options that a research uses (session in agent/research.py).
+// PDF, with Chrome's own sandbox on and the options that a research uses (session in agent/general.py).
 const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');

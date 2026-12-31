@@ -9,10 +9,16 @@ from helpers import REPO
 MAY_USE = {
     'base': set(),
     'mail_in': {'base'},
-    'containers': {'base'},
+    'budget': {'base'},
+    'containers': {'base', 'budget'},
+    'threads': {'base'},
     'frame': set(),
-    'watches': {'base', 'containers', 'frame'},
-    'research': {'base', 'containers', 'frame', 'mail_in', 'watches'},
+    'access': {'base', 'budget', 'containers', 'frame', 'mail_in', 'threads'},
+    'pictures': {'base', 'containers'},
+    'sites': {'base', 'containers', 'frame', 'pictures', 'threads'},
+    'watches': {'base', 'containers', 'frame', 'threads'},
+    'general': {'base', 'containers', 'frame', 'mail_in', 'threads'},
+    'research': {'base', 'containers', 'general', 'threads', 'watches'},
 }
 
 
@@ -34,7 +40,7 @@ class Modules(unittest.TestCase):
                 self.assertEqual(imports(name), allowed)
 
     def test_every_module_of_the_agent_has_its_borders(self):
-        self.assertEqual(imports('r2agent'), {*MAY_USE})
+        self.assertEqual(imports('r2agent').union(*MAY_USE.values()), {*MAY_USE})
 
 
 if __name__ == '__main__':

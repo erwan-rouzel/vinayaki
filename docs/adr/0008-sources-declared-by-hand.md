@@ -1,6 +1,7 @@
 # ADR-0008 — Sources are declared by hand, one skill each, and the model chooses
 
-Status: IMPLEMENTED · Date: 2026-12-14
+Status: IMPLEMENTED · Date: 2026-12-14 ·
+Completed by [ADR-0042](0042-pictures-are-a-skill-of-the-online-power.md)
 
 ## Context
 

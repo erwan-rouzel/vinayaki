@@ -139,8 +139,11 @@ class OnTheHost(unittest.TestCase):
 
     def test_each_zone_is_probed_as_its_sessions_are_confined(self):
         calls, parts = self.containers('[[true, "x", "y"]]')
-        self.assertEqual(len(parts), 7)
-        (front, kw0), (offline, kw1), (_, kw4), (online, kw2), (_, kw3) = calls
+        self.assertEqual(len(parts), 9)
+        (front2, _), (offline2, _), (front, kw0), (offline, kw1), (_, kw4), (online, kw2), (_, kw3) = calls
+        others = self.a.containers.zones(self.a.containers.OTHERS)
+        for args, name in ((front2, 'front'), (offline2, 'offline')):
+            self.assertIn(' '.join(self.a.containers.confinement(others[name])), ' '.join(args))
         for args, kw, name in ((front, kw0, 'front'), (offline, kw1, 'offline'), (online, kw2, 'online')):
             zone = self.a.containers.zones()[name]
             frame = self.a.containers.confinement(zone)
@@ -165,6 +168,7 @@ class OnTheHost(unittest.TestCase):
             with mock.patch.dict('sys.modules', r2agent=self.a), contextlib.redirect_stdout(out), \
                     mock.patch.object(self.a.containers, 'ensure_relay'), \
                     mock.patch.object(self.a.containers, 'ensure_relay_offline'), \
+                    mock.patch.object(self.a.containers, 'ensure_relays_of_others'), \
                     mock.patch.object(self.a.research, 'ensure_gateway'), \
                     mock.patch.object(probe, 'zone_by_zone', lambda a: [('zone', [[passed, 'b', '']])]):
                 self.assertEqual(probe.main(), code, out.getvalue())
@@ -179,7 +183,7 @@ class OnTheHost(unittest.TestCase):
 
     def test_a_zone_nobody_told_the_probe_about_stops_it(self):
         zones = self.a.containers.zones()
-        with mock.patch.object(self.a.containers, 'zones', lambda: {**zones, 'new': zones['offline']}), \
+        with mock.patch.object(self.a.containers, 'zones', lambda *_: {**zones, 'new': zones['offline']}), \
                 self.assertRaises(KeyError):
             self.containers('[[true, "x", "y"]]')
 

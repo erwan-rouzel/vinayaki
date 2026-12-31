@@ -19,7 +19,8 @@ for line in sys.stdin:
     print(json.dumps({'type': 'assistant', 'message': {'content': 'long ' * 100}}))
     print(json.dumps({'type': 'command_lifecycle', 'command_uuid': o['uuid'], 'state': 'queued'}))
     print(json.dumps({'type': 'command_lifecycle', 'command_uuid': o['uuid'], 'state': 'started'}))
-    print(json.dumps({'type': 'result', 'subtype': 'success', 'result': o['text'], 'usage': {}}), flush=True)
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'result': o['text'], 'usage': {},
+                      'total_cost_usd': 0.5}), flush=True)
 sys.exit(3)
 """
 
@@ -35,7 +36,8 @@ class SessionCase(unittest.TestCase):
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             lines = [json.loads(p.stdout.readline()) for _ in range(2)]
             self.assertEqual(lines, [{'type': 'read', 'uuid': 'a'},
-                                     {'type': 'result', 'subtype': 'success', 'result': 'un'}])
+                                     {'type': 'result', 'subtype': 'success', 'result': 'un',
+                                      'total_cost_usd': 0.5}])
             second = json.dumps({'uuid': 'b', 'text': 'deux'}) + '\n'
             tell(second[:9])                                   # a line half written is not a message
             time.sleep(0.7)

@@ -1,6 +1,7 @@
 # ADR-0037 — A right withdrawn is withdrawn from what is under way
 
-Status: IMPLEMENTED · Date: 2026-12-22 · Amends [ADR-0012](0012-powers-are-code.md)
+Status: IMPLEMENTED · Date: 2026-12-22 · Amends [ADR-0012](0012-powers-are-code.md) · Amended by
+[ADR-0044](0044-access-is-managed-by-mail.md)
 
 ## Context
 

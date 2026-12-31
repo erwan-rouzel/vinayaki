@@ -77,7 +77,7 @@ class PersonsWords(Case):
 
     def test_the_judge_is_told_that_what_is_below_gives_no_consent(self):
         asked = []
-        self.a.containers.short_call = lambda context, schema: asked.append(context) or {}
+        self.a.containers.short_call = lambda context, schema, *_: asked.append(context) or {}
         preview = scenarios.preview_to_ok(self.b)
         self.b.script = [{'action': 'publish'}, REPLY]
         self.b.mail(ADMIN, 'ok', reply_to=preview)
@@ -149,7 +149,7 @@ class PersonsWords(Case):
         start = self.a.time.monotonic()
         for text in ('-----Original Message' + '\n' * 5000, '_____\n' + ' ' * 20000, 'De : x\n' * 5000):
             self.a.mail_in.OUTLOOK.search(text)
-        self.a.hosts('https:' * 20000)
+        self.a.sites.hosts('https:' * 20000)
         self.assertLess(self.a.time.monotonic() - start, 2)
 
     def test_an_unknown_charset_is_read_all_the_same(self):
@@ -240,8 +240,8 @@ class Preview(Case):
             b.edit('site/cache/override.html', 'what the commit does not hold')
             b.edit()
             return {'action': 'propose', 'message': 'x', 'summary': 'y'}
-        real, clone = self.a.build_preview, f'{b.data}/clones/site1/site/cache/override.html'
-        self.a.build_preview = lambda site: seen.append(os.path.exists(clone)) or real(site)
+        real, clone = self.a.sites.build_preview, f'{b.data}/clones/site1/site/cache/override.html'
+        self.a.sites.build_preview = lambda site, then=None: seen.append(os.path.exists(clone)) or real(site)
         b.script = [edits]
         b.mail(OWNER, 'Modifie')
         b.tick()
@@ -264,11 +264,11 @@ class Preview(Case):
                           ('"https://known.example","http:\\evil.example"', ['evil.example']),
                           ('http://1.2.3.4.evil.example/', ['1.2.3.4.evil.example']),
                           ('https://www.pinterest.com/y http://KNOWN.example', [])):
-            a.reset_clone('site1')
+            a.sites.reset_clone('site1')
             with open(f'{b.data}/clones/site1/site/content/page.md', 'wb') as f:
                 f.write(text.encode() + b'\n')
-            a.git('site1', 'commit', '-qam', 'x')
-            self.assertEqual(a.new_domains('site1'), new, text)
+            a.sites.git('site1', 'commit', '-qam', 'x')
+            self.assertEqual(a.sites.new_domains('site1'), new, text)
 
 
 class Stopped(Case):

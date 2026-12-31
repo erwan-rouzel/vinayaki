@@ -3,16 +3,21 @@
 Address checks are tested on names resolved by a fake resolver; the declared APIs against a local server standing
 for them, which records what it receives.
 """
+import base64
 import http.client
+import json
 import os
+import re
 import socket
+import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.parse
 from http.server import BaseHTTPRequestHandler
 from unittest import mock
 
-from helpers import load, serve
+from helpers import REPO, load, serve
 
 gateway = load('agent/gateway.py')
 gateway.print = lambda *a, **k: None          # request log of the gateway: not wanted in test output
@@ -151,6 +156,55 @@ class Gateway(unittest.TestCase):
                     self.assertEqual(self.call('POST', path, {'Content-Length': size})[0], code)
         self.assertEqual(FakeSerpApi.received, [])
 
+    def test_an_api_that_takes_files_has_a_limit_of_its_own(self):
+        gateway.APIS['other']['max_body_mb'] = 2
+        large = b'x' * (gateway.MAX_BODY + 1)
+        self.assertEqual(self.call('POST', '/other/v1/x', body=large)[0], 200)
+        self.assertEqual(self.call('POST', '/other/v1/x', {'Content-Length': str((2 << 20) + 1)})[0], 413)
+        self.assertEqual(self.call('POST', 'http://example.com/', {'Content-Length': str(len(large))})[0], 403)
+
+    def test_an_api_that_takes_its_time_is_waited_for(self):
+        real, waited = http.client.HTTPConnection, []
+
+        def connection(host, port, timeout):
+            waited.append(timeout)
+            return real(host, port, timeout=timeout)
+        gateway.APIS['other']['timeout_seconds'] = 600
+        with mock.patch.object(gateway.http.client, 'HTTPConnection', connection):
+            for path in ('/other/v1/x', '/serpapi/search.json'):
+                c = real('127.0.0.1', self.gw.server_address[1], timeout=10)
+                self.addCleanup(c.close)
+                c.request('GET', path)
+                c.getresponse().read()
+        self.assertEqual(waited, [600, 120])
+
+    def test_large_calls_wait_for_one_another(self):
+        """Each holds its request and its answer in memory, and the gateway has little."""
+        gateway.APIS['other'].update(max_body_mb=20, at_once=gateway.threading.BoundedSemaphore(1))
+        first, answers = gateway.APIS['other']['at_once'], []
+        first.acquire()
+        waiting = gateway.threading.Thread(
+            target=lambda: answers.append(self.call('POST', '/other/v1/x', body=b'x')[0]))
+        waiting.start()
+        self.assertEqual(self.call('GET', '/serpapi/search.json?q=x')[0], 200, 'the other APIs do not wait')
+        self.assertEqual((answers, len(FakeSerpApi.received)), ([], 1))
+        first.release()
+        waiting.join(10)
+        self.assertEqual(answers, [200])
+
+    def test_only_an_api_with_large_requests_is_limited_at_once(self):
+        api = {'upstream': 'https://x.example', 'paths': ['/a']}
+        apis = gateway.load_apis({'GW_APIS': json.dumps({'small': api, 'large': {**api, 'max_body_mb': 20}})})
+        self.assertIsInstance(apis['large']['at_once'], gateway.threading.BoundedSemaphore)
+        self.assertNotIsInstance(apis['small']['at_once'], gateway.threading.BoundedSemaphore)
+
+    def test_limits_of_an_api_that_are_not_reasonable_numbers_are_refused(self):
+        for bad in ({'max_body_mb': 0}, {'max_body_mb': 33}, {'max_body_mb': '20'}, {'max_body_mb': True},
+                    {'timeout_seconds': 901}, {'timeout_seconds': None}):
+            with self.subTest(bad), self.assertRaises(SystemExit):
+                api = {'upstream': 'https://x.example', 'paths': ['/a'], **bad}
+                gateway.load_apis({'GW_APIS': gateway.json.dumps({'x': api})})
+
     def test_paths_that_are_not_a_list_are_refused(self):
         """Letter by letter, "/v1/*" holds a "*" alone, which allows every path of the API."""
         for paths in ('/v1/*', [], ['v1'], [1], None):
@@ -273,6 +327,57 @@ class Gateway(unittest.TestCase):
 
     def test_a_plain_request_that_is_not_for_a_proxy_is_refused(self):
         self.assertEqual(self.call('GET', '/anything')[0], 403)
+
+
+class FakeImages(BaseHTTPRequestHandler):
+    """Answers like Google's image models, as far as the skill reads it."""
+    received = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        FakeImages.received.append((self.path, self.headers, body))
+        picture = {'type': 'image', 'mime_type': 'image/jpeg', 'data': base64.b64encode(b'made').decode()}
+        said = json.dumps({'status': 'completed', 'steps': [
+            {'type': 'thought', 'summary': [{**picture, 'data': 'AAAA'}]},
+            {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Done.'}, picture]}]}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(said)))
+        self.end_headers()
+        self.wfile.write(said)
+
+
+class Images(unittest.TestCase):
+    def test_the_script_of_the_skill_edits_a_photo_through_the_gateway(self):
+        FakeImages.received = []
+        api, gw = serve(self, FakeImages), serve(self, gateway.Gateway)
+        apis = gateway.load_apis({'GW_KEY_IMAGES': HEADER_KEY, 'GW_APIS': json.dumps({'images': {
+            'upstream': f'http://127.0.0.1:{api.server_address[1]}',
+            'paths': ['/v1beta/models', '/v1beta/interactions'], 'methods': ['GET', 'POST'],
+            'key_in': 'header:x-goog-api-key', 'max_body_mb': 20}})})
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ('attachments', 'work'):
+            os.mkdir(f'{folder.name}/{name}')
+        photo = os.urandom(3 << 20)                          # beyond the usual limit of a request
+        with open(f'{folder.name}/attachments/photo.jpg', 'wb') as f:
+            f.write(photo)
+        with open(f'{REPO}/agent/skills/images/SKILL.md') as f:
+            script = re.search(r"<<'PY'[^\n]*\n(.*?)\nPY\n", f.read(), re.S)[1].replace('/research/', f'{folder.name}/')
+        with mock.patch.object(gateway, 'APIS', apis), mock.patch.object(gateway, '_calls', {}):
+            r = subprocess.run([sys.executable, '-c', script, 'attempt-1'], capture_output=True, text=True, timeout=60,
+                               env={'R2_GATEWAY': f'http://127.0.0.1:{gw.server_address[1]}'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("1 completed None ['Done.']", r.stdout)
+        self.assertEqual(open(f'{folder.name}/work/attempt-1-1.jpeg', 'rb').read(), b'made')
+        (path, headers, body), = FakeImages.received
+        self.assertEqual((path, headers['x-goog-api-key']), ('/v1beta/interactions', HEADER_KEY))
+        self.assertIsNotNone(headers['Api-Revision'])
+        self.assertIs(body['store'], False)
+        self.assertEqual(base64.b64decode(body['input'][1]['data']), photo)
 
 
 if __name__ == '__main__':

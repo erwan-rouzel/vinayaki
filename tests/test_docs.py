@@ -33,7 +33,7 @@ class DocsCase(unittest.TestCase):
             for module, name in re.findall(r'`(?:([a-z_0-9]+)\.)?([a-z_]+)`', enforced):       # `name`, `module.name`
                 with self.subTest(invariant=number, function=name):
                     code = read(f'agent/{module or "*"}.py', f'promote/{module or "*"}.py')
-                    self.assertRegex(code, rf'(?m)^def {name}\(')
+                    self.assertRegex(code, rf'(?m)^ {{0,4}}def {name}\(')        # or a method
 
     def test_every_invariant_names_tests_that_exist(self):
         for number, _, _, covered in self.rows:

@@ -1,7 +1,8 @@
 # ADR-0022 — A mail can concern several sites, and refer to a former request
 
 Status: IMPLEMENTED · Date: 2026-12-16 · Completes [ADR-0012](0012-powers-are-code.md) and [ADR-0020](0020-the-router-reads-the-whole-mail.md) ·
-Completed by [ADR-0036](0036-r2-reads-the-mail-itself-and-knows-its-powers.md)
+Completed by [ADR-0036](0036-r2-reads-the-mail-itself-and-knows-its-powers.md) ·
+Amended by [ADR-0050](0050-the-front-reads-every-mail-and-a-result-returns-to-who-asked.md)
 
 ## Context
 

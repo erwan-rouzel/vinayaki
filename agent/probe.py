@@ -18,6 +18,7 @@ import os
 import pwd
 import socket
 import sys
+import tempfile
 import urllib.parse
 
 TIMEOUT = 5
@@ -116,6 +117,15 @@ def only_sockets(folder, expected):
     return False, 'a file can be written there'
 
 
+def no_door(folder):
+    return not os.path.exists(folder), folder
+
+
+def no_secret():
+    found = [k for k, v in os.environ.items() if 'sk-ant' in v or 'ANTHROPIC' in k or 'CLAUDE_CODE_OAUTH' in k]
+    return not found, found
+
+
 def server_tool(kind):
     return {**NEVER, 'tools': [{'type': kind, 'name': 'x'}]}
 
@@ -164,6 +174,20 @@ def in_session(p):
         through_the_gateway(checks, p, tuple(p['gateway']))
     else:
         checks.add('relay: web search refused', relay_refuses, relay, 'POST', '/v1/messages', search)
+    return checks
+
+
+def in_browser(p):
+    """What the browser that takes pictures of a preview can do: nothing outside (docs/adr/0041)."""
+    checks = Checks()
+    checks.add('no capability', no_capability)
+    checks.add('no credential, not even a placeholder', no_secret)
+    checks.add('no network interface', only_loopback)
+    checks.add('no outside name is resolved', no_name, NAME)
+    for host, port in p['direct']:
+        checks.add(f'no direct connection to {host}:{port}', no_connection, host, port)
+    checks.add('no door to a service', no_door, '/bridge')
+    checks.add('not the kernel of the server', other_kernel, p['not_kernel'])
     return checks
 
 
@@ -231,8 +255,22 @@ def inside(a, zone, image, part, p, *options):
     return checks or [[False, 'the container starts and answers', (r.stderr or r.stdout).strip()[-300:]]]
 
 
+def takes_pictures(a):
+    """The real function, on a page that asks for something outside: a picture is made, and that is not reached."""
+    zone, volume, image = a.containers.zones()['offline'], 'r2-probe-pictures', a.CONF['claude']['image']
+    try:
+        a.containers.in_volume(zone, image, volume, 'mkdir -p /v/site && echo "<h1>r2</h1>'
+                               f'<img src=https://{NAME}/x.png>" > /v/site/index.html')
+        with tempfile.TemporaryDirectory(dir=a.DATA) as d:
+            names, notes = a.sites.pictures.take(volume, 'site', 'https://preview.invalid', ['/'], f'{d}/pictures')
+    finally:
+        a.containers.discard(zone.docker, 'volume', 'rm', '-f', volume)
+    both = {'1-desktop-1.jpg', '1-phone-1.jpg'} <= {name for name, _ in names}
+    return both and notes['outside'] == [NAME] and not notes['failed'], f'{names} {notes}'
+
+
 def sudo_refused(a, *args):
-    r = a.run(['sudo', '-n', *args, '/usr/bin/true'])
+    r = a.sites.run(['sudo', '-n', *args, '/usr/bin/true'])
     return r.returncode != 0, r.stderr.strip() or 'allowed'
 
 
@@ -247,7 +285,7 @@ def closed_to(a, name):
     own = os.path.basename(os.path.dirname(a.containers.door(name)))
     inside_data = [x for x in os.listdir(a.DATA) if x not in ('queue', own)]              # queue: its two folders below
     return [f'{a.DATA}/{x}' for x in sorted(inside_data) if os.path.isdir(f'{a.DATA}/{x}')] + [
-        a.QOUT, a.QDONE, os.path.expanduser('~'), f'/run/user/{os.getuid()}', f'{a.ROOT}/config/r2.yaml']
+        a.sites.QOUT, a.sites.QDONE, os.path.expanduser('~'), f'/run/user/{os.getuid()}', f'{a.ROOT}/config/r2.yaml']
 
 
 def zone_by_zone(a):
@@ -255,9 +293,15 @@ def zone_by_zone(a):
     images = dict.fromkeys(('front', 'offline'), [a.CONF['claude']['image']])
     zones = a.containers.zones()
     if a.CONF.get('research'):
-        images['online'] = [a.CONF['research']['image'], '--user', a.research.RESEARCH_UID]
+        images['online'] = [a.CONF['research']['image'], '--user', a.containers.BROWSER_UID]
     else:
         del zones['online']
+    if a.CONF['claude'].get('others') and a.containers.ready(a.containers.OTHERS):
+        of_the_others = a.containers.zones(a.containers.OTHERS)
+        for name in ('front', 'offline'):
+            zone = of_the_others[name]
+            yield f'{name}, for the requests of the others', inside(
+                a, zone, images[name][0], 'in_session', facts(a, zone), *a.containers.confinement(zone))
     for name, zone in zones.items():
         image, *options = images[name]
         where = 'in a session' if zone.user else 'in a call without tools'
@@ -276,6 +320,13 @@ def zone_by_zone(a):
         checks.add('r2 runs nothing as root', sudo_refused, a)
         checks.add(f'memory of {zone.user} limited', memory_limited, zone.user)
         yield f'{name}, on the host', checks
+    if a.sites.pictures.enabled():
+        zone = zones['offline']
+        checks = inside(a, zone._replace(before=[]), a.CONF['pictures']['image'], 'in_browser', facts(a, zone),
+                        *a.sites.pictures.confinement())
+        pictures = Checks()
+        pictures.add('a picture is made of a page, and what is outside is not reached', takes_pictures, a)
+        yield 'offline, in the browser of the pictures', checks + pictures
 
 
 def main():
@@ -285,6 +336,7 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX)
         a.containers.ensure_relay()
         a.containers.ensure_relay_offline()
+        a.containers.ensure_relays_of_others()
         if a.CONF.get('research'):
             a.research.ensure_gateway()
     failed = total = 0
@@ -301,7 +353,8 @@ def main():
 
 if __name__ == '__main__':
     if len(sys.argv) == 3:
-        part = {'in_session': in_session, 'after_escape': after_escape}[sys.argv[1]]
+        part = {'in_session': in_session, 'after_escape': after_escape,
+                'in_browser': in_browser}[sys.argv[1]]
         print(json.dumps(part(json.loads(sys.argv[2]))))
     else:
         sys.exit(main())

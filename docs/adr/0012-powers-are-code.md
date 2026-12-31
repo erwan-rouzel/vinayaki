@@ -4,7 +4,8 @@ Status: IMPLEMENTED · Date: 2026-12-14 ·
 Amended by [ADR-0040](0040-modules-where-there-is-a-border.md) ·
 Completed by [ADR-0020](0020-the-router-reads-the-whole-mail.md) ·
 Completed by [ADR-0022](0022-a-mail-can-concern-several-sites-and-a-former-request.md) ·
-Completed by [ADR-0036](0036-r2-reads-the-mail-itself-and-knows-its-powers.md)
+Completed by [ADR-0036](0036-r2-reads-the-mail-itself-and-knows-its-powers.md) ·
+Completed by [ADR-0052](0052-one-general-power-for-each-zone.md)
 
 ## Context
 

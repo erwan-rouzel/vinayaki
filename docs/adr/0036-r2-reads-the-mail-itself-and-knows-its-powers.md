@@ -1,7 +1,9 @@
 # ADR-0036 — r2 reads a new mail itself: it answers, or hands over to a power
 
 Status: IMPLEMENTED · Date: 2026-12-22 · Completes [ADR-0012](0012-powers-are-code.md) and
-[ADR-0022](0022-a-mail-can-concern-several-sites-and-a-former-request.md)
+[ADR-0022](0022-a-mail-can-concern-several-sites-and-a-former-request.md) ·
+Amended by [ADR-0050](0050-the-front-reads-every-mail-and-a-result-returns-to-who-asked.md) ·
+Completed by [ADR-0049](0049-every-power-knows-the-skills-of-the-others.md)
 
 ## Context
 

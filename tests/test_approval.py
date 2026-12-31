@@ -24,7 +24,7 @@ class ApprovalCase(unittest.TestCase):
             if offer['id'] not in [i for i, _ in self.done]:
                 self.done.append((offer['id'], offer['what']))
 
-        def short_call(context, schema):
+        def short_call(context, schema, *_):
             if isinstance(self.verdict, Exception):
                 raise self.verdict
             self.asked.append(context)
@@ -177,7 +177,7 @@ class Once(ApprovalCase):
         self.assertIn('Asking to try again', self.asked[-1])
 
     def test_an_offer_whose_outcome_comes_later_stays_approved_until_then(self):
-        self.a.EFFECTS['poke'] = self.a.EFFECTS['poke']._replace(apply=lambda st, offer: self.a.PENDING)
+        self.a.EFFECTS['poke'] = self.a.EFFECTS['poke']._replace(apply=lambda st, offer: self.a.frame.PENDING)
         mid = self.offer()
         self.yes(self.mail(mid))
         self.a.apply_offer(self.st)

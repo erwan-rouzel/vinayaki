@@ -136,7 +136,8 @@ class ResearchCase(scenarios.ResearchHost, unittest.TestCase):
         relays = []
         self.a.containers.ensure_relay = lambda *args, **kw: relays.append((args, kw))
         self.ask()
-        self.assertIn((('r2-relay-web', 'web_search_'), {'at': ('online', 'relay.sock')}), relays)
+        door = self.a.containers.door('online')
+        self.assertIn((('r2-relay-web', 'web_search_'), {'at': (door, 'relay.sock')}), relays)
 
     def test_everything_of_the_online_zone_runs_in_its_own_docker_and_the_secrets_do_not(self):
         self.ask()
@@ -225,8 +226,8 @@ class ResearchCase(scenarios.ResearchHost, unittest.TestCase):
         mounts = [cmd[i + 1] for i, x in enumerate(cmd) if x == '-v']
         skills = [m for m in mounts if m.split(':')[1].startswith('/plugins/')]
         self.assertEqual(sorted(m.split(':')[1] for m in skills),
-                         ['/plugins/r2-research/.claude-plugin', '/plugins/r2-research/skills/serpapi',
-                          '/plugins/r2-research/skills/transit'])          # not liteapi (not set up), not watch (off)
+                         ['/plugins/r2/.claude-plugin', '/plugins/r2/skills/serpapi',
+                          '/plugins/r2/skills/transit'])          # not liteapi (not set up), not watch (off)
         self.assertTrue(all(m.endswith(':ro') for m in skills))
         self.assertEqual(cmd[cmd.index('--plugin-dir') + 1], '/plugins')
         self.assertTrue(os.path.isfile(f'{self.a.ROOT}/agent/skills/serpapi/SKILL.md'))
@@ -237,12 +238,17 @@ class ResearchCase(scenarios.ResearchHost, unittest.TestCase):
         self.assertIn('CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1', self.opt(cmd, '-e'))
         settings = json.loads(cmd[cmd.index('--settings') + 1])
         self.assertEqual(set(settings['enabledPlugins'].values()), {False})
-        self.assertNotIn('r2-research@inline', settings['enabledPlugins'])
+        self.assertNotIn('r2@inline', settings['enabledPlugins'])
 
-    def test_the_role_names_no_tool_or_key(self):
+    def test_the_limits_of_an_api_reach_the_gateway(self):
+        self.a.CONF['research']['apis']['serpapi'].update(max_body_mb=20, timeout_seconds=600)
+        declared = self.a.research.gateway_apis()[0]['serpapi']
+        self.assertEqual((declared['max_body_mb'], declared['timeout_seconds']), (20, 600))
+
+    def test_no_source_is_written_in_the_instructions_nor_its_key(self):
         self.ask()
         role = self.given(self.research_runs()[0], '--append-system-prompt')
-        self.assertNotIn('serpapi', role.lower())
+        self.assertNotIn('serpapi', role.replace(self.a.powers_text(), '').lower(), 'only its skill says it')
         self.assertNotIn(KEY, role)
 
     def test_a_badly_declared_api_is_refused_at_start(self):
@@ -250,7 +256,9 @@ class ResearchCase(scenarios.ResearchHost, unittest.TestCase):
         for bad in ({'upstream': 'http://serpapi.com', 'paths': ['/x'], 'key_file': 'k'},
                     {'upstream': 'https://serpapi.com', 'key_file': 'k'},
                     {'upstream': 'https://serpapi.com', 'paths': ['/x']},
-                    {'upstream': 'https://serpapi.com', 'paths': ['/x'], 'key_file': 'k', 'methods': ['DELETE']}):
+                    {'upstream': 'https://serpapi.com', 'paths': ['/x'], 'key_file': 'k', 'methods': ['DELETE']},
+                    {'upstream': 'https://serpapi.com', 'paths': ['/x'], 'key_file': 'k', 'max_body_mb': 100},
+                    {'upstream': 'https://serpapi.com', 'paths': ['/x'], 'key_file': 'k', 'paid': 'yes'}):
             conf['research']['apis'] = {'serpapi': bad}
             self.assertTrue(self.a.config_errors(conf), bad)
         conf['research']['apis'] = {'Bad-Name': {}}
@@ -319,7 +327,7 @@ class ResearchCase(scenarios.ResearchHost, unittest.TestCase):
 
     def test_files_beyond_the_limits_are_not_attached_and_the_mail_says_so(self):
         self.ask()
-        big = b'x' * ((self.a.research.MAX_FILE_MB << 20) + 1)
+        big = b'x' * ((self.a.general.MAX_FILE_MB << 20) + 1)
         self.finish('Réponse.', files=[('big.pdf', big), ('ok.txt', b'ok')])
         self.b.tick()
         m = self.b.out(ADMIN)[-1]
@@ -397,7 +405,7 @@ class ResearchCase(scenarios.ResearchHost, unittest.TestCase):
         cmd = self.research_runs()[0]
         self.assertEqual(cmd[cmd.index('--model') + 1], 'some-model')
         self.a.CONF['research']['model'] = '--resume'
-        self.assertTrue([e for e in self.a.research.errors(self.a.CONF) if 'research.model' in e])
+        self.assertTrue([e for e in self.a.research.WEB.errors(self.a.CONF) if 'research.model' in e])
 
     def test_purge_erases_the_files_of_an_old_research_with_its_mails(self):
         self.ask()

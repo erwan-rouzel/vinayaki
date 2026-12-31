@@ -34,9 +34,10 @@ LOCK_WAIT = 900                                 # seconds, for the lock of a sit
 SILENCE = 3600                                  # seconds without a sign of life of the agent before the admin is told
 MAX_REQUEST, MAX_BUNDLE = 1 << 20, 1 << 30      # bytes
 # Read by git, or by an AI coding session of the owner, in whatever folder they are: code, even among the content (the
-# same list is in r2agent.py; docs/adr/0033).
+# same list is in agent/sites.py; docs/adr/0033).
 CODE_NAMES = {'claude.md', 'claude.local.md', 'agents.md', '.claude', '.mcp.json',
               '.gitattributes', '.gitignore', '.gitmodules'}
+PEOPLE = f'{STATE}/r2-people.json'              # who was given access by mail (docs/adr/0044); r2 reads a copy
 KEPT = os.environ.get('R2_PROMOTE_CACHE', os.path.expanduser('~/.cache/r2-promote'))   # build_scratch, by site
 
 
@@ -52,7 +53,7 @@ def output_paths(s):
 
 
 def path_errors(name, s):
-    """What is wrong with the paths of a site (the same rules are in r2agent.py, which the owner does not run). A
+    """What is wrong with the paths of a site (the same rules are in agent/sites.py, which the owner does not run). A
     path is given in its plain form, as the checks on a commit compare it (deploy/, not ./deploy/), and inside the
     repository. What a build writes is in no entry of the repository's root that the host runs, and no such path is
     inside another: a build would otherwise prepare, in what it keeps, the place of the next mount."""
@@ -541,6 +542,92 @@ def promote(name, req):
             'warnings': warnings}
 
 
+# The same rules are in agent/access.py: what r2 has checked is checked again here.
+ADDRESS = re.compile(r"[a-z0-9][a-z0-9._%+'-]{0,63}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}")
+NAME_OF_PERSON = re.compile(r"[^\W\d_](?:[^\W\d_]|[ .'’-]){0,59}")
+
+
+def people():
+    """The list, or ValueError: a person may have changed it by hand."""
+    try:
+        with open(PEOPLE) as f:
+            listed = json.load(f)
+    except FileNotFoundError:
+        return {}
+    if not isinstance(listed, dict):
+        raise ValueError('it must hold an object')
+    if wrong := [x for x, who in listed.items() if not is_entry(who)]:
+        raise ValueError(f'invalid entry: {", ".join(wrong)}')
+    return listed
+
+
+def is_entry(who):
+    return isinstance(who, dict) and set(who) == {'name', 'sites', 'suspended'} and isinstance(who['sites'], list) \
+        and isinstance(who['name'], str) and bool(NAME_OF_PERSON.fullmatch(who['name'])) \
+        and isinstance(who['suspended'], bool)
+
+
+def change_error(change):
+    """What is wrong with one change of the list of people, or None. An entry holds a name, sites of the configuration
+    and whether it is suspended: no role can be written there, and r2 gives these people that of an owner of the
+    sites."""
+    if not isinstance(change, dict) or set(change) != {'address', 'before', 'after'}:
+        return 'invalid change'
+    address, after = change['address'], change['after']
+    if not isinstance(address, str) or not ADDRESS.fullmatch(address):
+        return f'invalid address: {str(address)[:80]}'
+    fixed = [CONF.get('admin'), (CONF.get('mailbox') or {}).get('address'), *(CONF.get('senders') or {})]
+    if address in [str(x).lower() for x in fixed]:
+        return f'{address} is set in the configuration'
+    if after is None:
+        return None
+    if not is_entry(after):
+        return f'invalid entry for {address}'
+    if not after['sites'] or not all(isinstance(x, str) and x in CONF['sites'] for x in after['sites']):
+        return f'unknown site for {address}'
+    return None
+
+
+def change_people(req):
+    """Applies a change of access that the admin has approved: all of it, or nothing. Done already (r2-promote was
+    stopped before its result): the same answer."""
+    changes, now = req.get('changes'), people()
+    if not CONF.get('access'):
+        return {'ok': False, 'error': 'access by mail is not in the configuration'}
+    if req.get('approved_by') != 'admin':
+        return {'ok': False, 'error': "a change of access without the admin's approval, refused"}
+    if not isinstance(changes, list) or not changes:
+        return {'ok': False, 'error': 'invalid request'}
+    if error := next(filter(None, map(change_error, changes)), None):
+        return {'ok': False, 'error': error}
+    if len({c['address'] for c in changes}) != len(changes):
+        return {'ok': False, 'error': 'an address is given twice'}
+    if all(now.get(c['address']) == c['after'] for c in changes):
+        return {'ok': True}
+    if any(now.get(c['address']) != c['before'] for c in changes):
+        return {'ok': False, 'error': 'the list has changed since the approval: it must be proposed again'}
+    after = {**now, **{c['address']: c['after'] for c in changes}}
+    after = {address: who for address, who in after.items() if who}
+    if len(after) > max(CONF['access']['max_people'], len(now)):
+        return {'ok': False, 'error': 'too many people (access.max_people)'}
+    for c in changes:
+        log('access', c['address'], json.dumps(c['before'], ensure_ascii=False), '→',
+            json.dumps(c['after'], ensure_ascii=False))
+    write_json(PEOPLE, after)
+    return {'ok': True}
+
+
+def show_people(done):
+    """The copy that r2 reads, in the folder of the results, is the list itself, whatever has become of it."""
+    try:
+        with open(os.open('people.json', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=done)) as f:
+            shown = json.load(f)
+    except (OSError, ValueError):
+        shown = None
+    if CONF.get('access') and shown != people():
+        write_result(done, 'people', people())
+
+
 def nightly(site):
     """Nightly build (cron): the same as for a publication, never on the host."""
     if site not in CONF['sites']:
@@ -596,6 +683,13 @@ def main():
         tell_admin('queue', 'nothing can be published', f'The folder of the results is not what it should be: {e}')
         return 1
     try:
+        try:
+            show_people(done)
+        except (OSError, ValueError) as e:            # the publications go on
+            log('list of people not shown', type(e).__name__, e)
+            tell_admin('people', 'the list of the people cannot be read',
+                       f'{PEOPLE}: {type(e).__name__}: {e}\n\nIt was probably changed by hand. Until it is put right, '
+                       'the former list remains in force, and no change of access is possible.')
         take_requests(done)
     finally:
         os.close(done)
@@ -613,7 +707,11 @@ def take_requests(done):
             with from_r2(f'{QOUT}/{fn}', MAX_REQUEST) as f:
                 req = json.load(f)
             log('request', name, req.get('summary'))
-            res = promote(name, req)
+            if req.get('kind') == 'access':
+                res = change_people(req)
+                show_people(done)             # before the result: r2 reads the list when it sees it
+            else:
+                res = promote(name, req)
         except Exception as e:
             res = {'ok': False, 'error': f'{type(e).__name__}: {e}'}
         if 'wait' in res:

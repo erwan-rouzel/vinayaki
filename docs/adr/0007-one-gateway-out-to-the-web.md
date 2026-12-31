@@ -1,7 +1,8 @@
 # ADR-0007 — Web research goes out through one gateway, which holds the keys
 
 Status: IMPLEMENTED · Date: 2026-12-14 ·
-Amended by [ADR-0016](0016-the-online-zone.md)
+Amended by [ADR-0016](0016-the-online-zone.md) ·
+Completed by [ADR-0042](0042-pictures-are-a-skill-of-the-online-power.md)
 
 ## Context
 

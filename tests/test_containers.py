@@ -38,7 +38,7 @@ class Call:
 
 class ContainerCase(unittest.TestCase):
     def setUp(self):
-        self.b = scenarios.Bench(live=True)             # nothing replaced: the real functions build the commands
+        self.b = scenarios.Bench(bare=True)             # nothing replaced: the real functions build the commands
         self.addCleanup(self.b.close)
         a = self.a = self.b.a
         a.STAY = 0
@@ -51,7 +51,7 @@ class ContainerCase(unittest.TestCase):
         self.calls, self.decisions = [], []
         self.network_exists, self.relays = True, {}          # {name: state} of the relays already there
         self.printed = ''                                         # output of the session at work
-        real_run = a.run
+        real_run = a.sites.run
 
         def run(cmd, timeout=600, **kw):
             zone = next((name for name, z in a.containers.zones().items()
@@ -60,9 +60,10 @@ class ContainerCase(unittest.TestCase):
                 return real_run(cmd, timeout=timeout, **kw)
             cmd = ['docker', *cmd[len(a.containers.zones()[zone].docker):]]
             self.calls.append(Call(cmd, kw.get('env'), zone))
+            self.calls[-1].said = kw.get('input') or ''
             return subprocess.CompletedProcess(cmd, *self.answer(cmd, kw))
 
-        a.run = a.containers.run = run
+        a.sites.run = a.containers.run = run
 
     def answer(self, cmd, kw):
         if scenarios.on_volume(cmd):
@@ -77,15 +78,16 @@ class ContainerCase(unittest.TestCase):
             return 0, self.printed, ''
         if cmd[1] == 'run' and '/relay.py' in cmd:                    # the relay now runs, with its label
             mark = next(x for x in cmd if x.startswith('r2.relay=')).split('=')[1]
-            self.relays[cmd[cmd.index('--name') + 1]] = f'true {mark} bridge r2int'
+            self.relays[cmd[cmd.index('--name') + 1]] = f'true {mark} bridge r2int r2int-others'
         if 'tools/build.sh' in cmd or 'make' in cmd:                  # what a build leaves
             os.makedirs(f'{self.b.tmp}/volumes/r2-build-site1/tree/public/new', exist_ok=True)
         if cmd[1] == 'run' and 'claude' in cmd and '--tools' in cmd:
             return 0, json.dumps({'type': 'result', 'result': '{"consent": true}'}), ''
         if cmd[1] == 'exec' and '"close"' not in kw['input']:
             decision = self.decisions.pop(0)
-            if decision['action'] == 'propose':
-                self.b.edit()
+            edit = decision.pop('edit', None)                     # tests/test_pictures.py: another text, or False
+            if decision['action'] == 'propose' and edit is not False:
+                self.b.edit(**({'content': edit} if edit else {}))
             events = [{'type': 'read', 'uuid': json.loads(line)['uuid']} for line in kw['input'].splitlines()]
             events.append({'type': 'result', 'session_id': 's1', 'num_turns': 1, 'result': json.dumps(decision)})
             self.printed = '\n'.join(map(json.dumps, events))
@@ -101,14 +103,14 @@ class ContainerCase(unittest.TestCase):
             return answer(cmd, kw)
         self.answer = endless
 
-    def play_thread(self):
+    def play_thread(self, sender=ADMIN):
         """Request, preview, "ok", publication request."""
         self.decisions = [{'action': 'propose', 'lang': 'fr', 'message': 'Voici.', 'summary': 'x', 'show': ['/page']},
                           {'action': 'publish', 'lang': 'fr', 'message': ''}]
-        self.b.mail(ADMIN, 'Peux-tu modifier la page ?')
+        self.b.mail(sender, 'Peux-tu modifier la page ?')
         self.b.tick()
-        preview = self.b.out(ADMIN)[-1]
-        self.b.mail(ADMIN, 'ok', reply_to=preview)
+        preview = self.b.out(sender)[-1]
+        self.b.mail(sender, 'ok', reply_to=preview)
         self.b.tick()
         self.assertEqual(len(self.b.queued()), 1, 'the thread must reach the publication request')
         self.assertEqual(self.decisions, [])
@@ -120,18 +122,26 @@ class ContainerCase(unittest.TestCase):
             'agent': [c for c in runs if 'claude' in c.cmd and '--tools' not in c.cmd],
             'judge': [c for c in runs if 'claude' in c.cmd and '--tools' in c.cmd],
             'build': [c for c in runs if 'tools/build.sh' in c.cmd],
-            'build_any': [c for c in runs if c.option('--network', self.image) == ['none']
+            'build_any': [c for c in runs if self.image in c.cmd and c.option('--network', self.image) == ['none']
                           and '/session.py' not in c.cmd],
             'relay': [c for c in runs if '/relay.py' in c.cmd],
             'work': [c for c in runs if '/relay.py' not in c.cmd],
             'files': [c for c in self.calls if scenarios.on_volume(c.cmd)],
         }[what]
 
-    # ---- every container
+    def assertStopped(self, word, image=None):
+        """The container that has this word in its command was removed by its name, under the same Docker."""
+        n, c = next((n, c) for n, c in enumerate(self.calls) if word in c.cmd)
+        after = self.calls[n + 1]
+        name = c.option('--name', image or self.image)
+        self.assertEqual((after.cmd, after.zone), (['docker', 'rm', '-f', *name], c.zone))
+
+
+class EveryContainer(ContainerCase):
 
     def test_thread_runs_the_expected_containers(self):
         self.play_thread()
-        self.assertEqual([len(self.runs(k)) for k in ('agent', 'judge', 'build', 'relay')], [2, 2, 1, 2])
+        self.assertEqual([len(self.runs(k)) for k in ('agent', 'judge', 'build', 'relay')], [2, 2, 1, 4])
 
     def test_every_call_to_claude_names_the_model_of_the_config(self):
         self.a.CONF['claude']['model'] = 'some-model'
@@ -155,7 +165,7 @@ class ContainerCase(unittest.TestCase):
         self.a.CONF['limits']['container_memory'] = '4g'
         self.a.CONF['sites']['site1']['generated_paths'] = ['site/data/videos.json']
         self.play_thread()
-        self.a.copy_generated('site1')
+        self.a.sites.copy_generated('site1')
         self.assertGreaterEqual(len(self.runs('all')), 6)
         for c in self.runs('all'):
             self.assertEqual(c.option('--cap-drop', self.image), ['ALL'], c.cmd)
@@ -179,7 +189,9 @@ class ContainerCase(unittest.TestCase):
     def test_credential_is_given_to_the_relay_only(self):
         self.play_thread()
         for relay in self.runs('relay'):
-            self.assertEqual((relay.env.get('R2_RELAY_CREDENTIAL'), relay.zone), (TOKEN, 'front'))
+            name, = relay.option('--name', self.image)
+            self.assertEqual((relay.env.get('R2_RELAY_CREDENTIAL'), relay.zone),
+                             ('api-key' if name.endswith('-others') else TOKEN, 'front'))
             self.assertIn('R2_RELAY_CREDENTIAL', relay.option('-e', self.image))
             self.assertIn('R2_RELAY_SERVER_TOOLS=', relay.option('-e', self.image), 'no server tool')
         for c in self.calls:
@@ -219,6 +231,45 @@ class ContainerCase(unittest.TestCase):
             self.assertFalse([e for e in env if e.startswith('CLAUDE_CODE_OAUTH_TOKEN')])
         for relay in self.runs('relay'):
             self.assertIn('R2_RELAY_AUTH=api_key', relay.option('-e', self.image))
+
+    def test_the_requests_of_the_others_never_reach_the_credential_of_the_admin(self):
+        """Sessions and short calls: another relay, on another network, behind another door (docs/adr/0045)."""
+        self.a.CONF['limits']['monthly_usd_per_person'] = 5
+        self.play_thread(scenarios.OWNER)
+        self.assertTrue(self.runs('agent') and self.runs('judge'))
+        for c in self.runs('agent') + self.runs('judge'):
+            env = c.option('-e', self.image)
+            self.assertIn('ANTHROPIC_API_KEY=held-by-the-relay', env)
+            self.assertFalse([e for e in env if e.startswith('CLAUDE_CODE_OAUTH_TOKEN')])
+        for c in self.runs('judge'):
+            self.assertEqual(c.option('--network', self.image), ['r2int-others'])
+            self.assertIn('ANTHROPIC_BASE_URL=http://r2-relay-others:8080', c.option('-e', self.image))
+        for c in self.runs('agent'):
+            mounts = c.option('-v', self.image)
+            self.assertIn(f'{self.b.data}/bridge-offline/sockets-others:/bridge:ro', mounts)
+            self.assertFalse([x for x in mounts if '/sockets:' in x])
+
+        self.assertEqual([c.cmd[c.cmd.index('--max-budget-usd') + 1] for c in self.runs('agent')], ['5.0000', '5.5000'],
+                         'a little more for the answer to the preview')
+
+    def test_the_admin_has_no_limit(self):
+        self.a.CONF['limits']['monthly_usd_per_person'] = 5
+        self.play_thread()
+        self.assertFalse([c for c in self.runs('agent') if '--max-budget-usd' in c.cmd])
+
+    def test_without_an_api_key_no_relay_of_the_others_starts_and_the_admin_is_served(self):
+        os.remove(self.a.CONF['claude']['others']['credential_file'])
+        self.play_thread()
+        self.assertFalse([c for c in self.runs('relay') if 'others' in ' '.join(c.option('--name', self.image))])
+
+    def test_the_door_of_the_others_is_made_for_the_user_of_the_relays(self):
+        os.rmdir(f'{self.b.data}/bridge-offline/sockets-others')
+        done = []
+        with mock.patch.object(self.a.containers, 'in_volume', lambda *args: done.append(args)):
+            self.a.containers.ensure_relays_of_others()
+        (zone, _, parent, script), = done
+        self.assertEqual((zone.user, parent), (None, f'{self.b.data}/bridge-offline'))
+        self.assertIn('chown 65534:65534 /v/sockets-others', script)
 
     def test_unknown_auth_mode_starts_nothing(self):
         self.a.CONF['claude']['auth'] = 'other'
@@ -309,7 +360,7 @@ class ContainerCase(unittest.TestCase):
             self.assertLess(sum((zone.untrusted, zone.private, zone.way_out)), 3, name)
             self.assertEqual(zone.way_out, 'gateway.sock' in zone.sockets, name)
             self.assertEqual(zone.user, None if name == 'front' else f'r2-{name}')
-        self.assertEqual([p.zone for p in self.a.POWERS.values()], ['offline', 'online'])
+        self.assertEqual([p.zone for p in self.a.POWERS.values()], ['offline', 'online', 'offline', 'offline'])
 
     def test_nothing_of_the_session_runs_when_the_code_acts_on_its_answer(self):
         self.play_thread()
@@ -326,7 +377,7 @@ class ContainerCase(unittest.TestCase):
     def test_a_build_that_does_not_end_is_stopped_and_its_volume_removed(self):
         self.b.edit()
         self.never_ends('tools/build.sh')
-        ok, why = self.a.build_preview('site1')
+        ok, why = self.a.sites.build_preview('site1')
         self.assertFalse(ok)
         self.assertIn('did not end in time', why)
         cmds = [c.cmd for c in self.calls]
@@ -334,12 +385,6 @@ class ContainerCase(unittest.TestCase):
         self.assertEqual(cmds[build][cmds[build].index('--name') + 1], 'r2-build-site1')
         self.assertEqual(cmds[build + 1], ['docker', 'rm', '-f', 'r2-build-site1'])
         self.assertEqual(cmds[-1], ['docker', 'volume', 'rm', '-f', 'r2-build-site1'])
-
-    def assertStopped(self, word):
-        """The container that has this word in its command was removed by its name, under the same Docker."""
-        n, c = next((n, c) for n, c in enumerate(self.calls) if word in c.cmd)
-        after = self.calls[n + 1]
-        self.assertEqual((after.cmd, after.zone), (['docker', 'rm', '-f', *c.option('--name', self.image)], c.zone))
 
     def test_a_judge_that_does_not_answer_in_time_is_stopped_and_asked_again(self):
         self.never_ends('claude')
@@ -356,7 +401,7 @@ class ContainerCase(unittest.TestCase):
     def test_a_copy_of_the_regenerated_files_that_does_not_end_is_told(self):
         self.a.CONF['sites']['site1']['generated_paths'] = ['site/data/videos.json']
         self.never_ends('site/data/videos.json')
-        self.a.copy_generated('site1')
+        self.a.sites.copy_generated('site1')
         self.assertStopped('site/data/videos.json')
         self.assertIn('regenerated files failed', self.b.out(ADMIN)[-1]['Subject'])
 
@@ -364,7 +409,7 @@ class ContainerCase(unittest.TestCase):
         answer = self.answer
         self.answer = lambda cmd, kw: (1, '', 'in use') if cmd[1:3] == ['volume', 'rm'] else answer(cmd, kw)
         with self.assertRaises(self.a.Transient):
-            self.a.build_preview('site1')
+            self.a.sites.build_preview('site1')
         self.assertEqual(self.runs('build'), [])
 
     def test_internal_network_is_created_without_internet_access(self):
@@ -440,7 +485,7 @@ class ContainerCase(unittest.TestCase):
 
     def test_regenerated_files_are_copied_from_a_read_only_production_without_network(self):
         self.a.CONF['sites']['site1']['generated_paths'] = ['site/data/videos.json']
-        self.a.copy_generated('site1')
+        self.a.sites.copy_generated('site1')
         copy, = self.runs('work')
         self.assertEqual(copy.option('--network', self.image), ['none'])
         self.assertEqual(copy.option('-v', self.image), [f'{self.repo}:/src:ro', f'{self.b.data}/clones/site1:/dst'])

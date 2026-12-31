@@ -1,6 +1,7 @@
 # ADR-0021 — The memory of a site stays Claude Code's own
 
-Status: IMPLEMENTED · Date: 2026-12-16
+Status: IMPLEMENTED · Date: 2026-12-16 · Amended by
+[ADR-0046](0046-several-people-on-one-site.md)
 
 ## Context
 

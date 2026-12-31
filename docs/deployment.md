@@ -1,9 +1,9 @@
 # Reference deployment
 
-r2 runs on one server, set up by hand-written scripts that are specific to it (its sites, its web server
-configuration, its certificates). They are not part of this repository. This page describes what they set up, so
-that the same result can be reached on another server. What matters for security is the ownership and the
-permissions below: they are what [ARCHITECTURE.md](../ARCHITECTURE.md) relies on.
+Vinayaki (`r2` on the server and in this page) runs on one server, set up by hand-written scripts that are specific to it (its sites,
+its web server configuration, its certificates). They are not part of this repository. This page describes what they set up,
+so that the same result can be reached on another server. What matters for security is the ownership and the permissions
+below: they are what [ARCHITECTURE.md](../ARCHITECTURE.md) relies on.
 
 The server is a Debian-family Linux with Apache, rootless Docker, systemd user services and Python 3.12 or later with
 `dkimpy`, `PyYAML` and `markdown-it-py`.
@@ -28,7 +28,7 @@ of the two.
 | `/opt/r2/` | owner | 755 | The code and configuration in service. r2 reads it and cannot change it. |
 | `/home/r2/.r2/` | r2 | 700 | Secrets of r2, one file each, mode 600: mailbox password, Claude credential, keys of the web APIs, one private link key per site. |
 | `/srv/r2/` | r2 | 755 | What follows. |
-| `/srv/r2/clones/`, `git/`, `memory/` | r2 | 700 | Preprod clones, their git directories, site memories. |
+| `/srv/r2/clones/`, `git/`, `memory/`, `memory-shared/` | r2 | 700 | Preprod clones, their git directories, site memories. |
 | `/srv/r2/work/` | r2, group of the web server | 750 | What the web server shows of the preprods. |
 | `/srv/r2/threads/` | r2 | 700 | Conversations: mails, state, journals. The model's own sessions stay in the zones. |
 | `/srv/r2/queue/out/` | r2, group of the owner | 750 | Requests for publication: a JSON file and a git bundle each. |
@@ -46,7 +46,7 @@ the model sees it, so that a preview cannot change once it has been sent.
 
 Sessions of the model run under users of their own, never under r2 ([ADR-0016](adr/0016-the-online-zone.md),
 [ADR-0018](adr/0018-the-offline-zone.md),
-[ADR-0019](adr/0019-one-door-per-zone-and-a-way-back-all-or-nothing.md)): `offline` for the sites, `online` for web research (only needed with a `research` section in the configuration). For each, as root, once:
+[ADR-0019](adr/0019-one-door-per-zone-and-a-way-back-all-or-nothing.md)): `offline` for the sites and the documents, `online` for web research (only needed with a `research` section in the configuration). For each, as root, once:
 
 - a user `r2-<zone>` without login, with its own rootless Docker and a memory limit on its systemd slice;
 - gVisor, declared in that Docker as the runtime `runsc` with `--host-uds=open --ignore-cgroups`;
@@ -61,8 +61,11 @@ Sessions of the model run under users of their own, never under r2 ([ADR-0016](a
   short calls: built in the Docker of the owner, under the name given by `claude.image`, then given to r2's
   (`docker save | docker load`) and to that of `r2-offline`, never the reverse
   ([ADR-0038](adr/0038-the-owner-builds-the-image-they-run.md)).
-- `image/Dockerfile.research`, for web research: built in the Docker of r2, under the name given by `research.image`, then
-  copied to that of `r2-online`.
+- `image/Dockerfile.research`, for web research and the documents: built in the Docker of r2, under the name given by
+  `research.image`, then copied to that of `r2-online`. The same image takes the pictures of the previews (`pictures.image`,
+  [ADR-0041](adr/0041-a-preview-is-looked-at-before-it-is-sent.md)) and works on the documents (`documents.image`): copy it
+  to `r2-offline` too. r2 runs nothing of it: once copied, remove it from there, or a zone set up again later would receive
+  an image without the fixes made since.
 
 Nothing is downloaded while a site request is handled: whatever a build needs must be in the image or in the site's
 `shared_paths`.
@@ -110,7 +113,11 @@ Before adding a sender, have them send a test mail and check that their provider
 of their address: r2 verifies the signature itself and ignores anything else. The signature must also cover what r2 reads
 of a mail ([ADR-0028](adr/0028-a-mail-counts-for-what-its-signature-covers.md)), which not every provider does. Have them
 **reply** to a mail too: some providers sign a new mail entirely, but leave out `In-Reply-To` in a reply. A mail that is
-refused is in r2's log, with what its signature lacks; the sender is told nothing.
+refused is in r2's log, with what its signature lacks; the sender is told nothing, and the admin is, when the mail claims to
+come from somebody that r2 knows.
+
+The admin is set in the configuration. The others can be added by mail, once their requests have an API key:
+see "Open r2 to somebody" in [operations.md](operations.md).
 
 ## 7. Putting code in service
 

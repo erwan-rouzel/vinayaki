@@ -15,4 +15,5 @@ published on working days around 16:00 CET: a fair basis to compare prices, not 
   when it was a holiday: check `date` in the answer).
 - Currencies available: `https://api.frankfurter.dev/v1/currencies`
 
-Say which date the rate is from when you use it.
+Say which date the rate is from when you use it, and link it to the page of the currency at the European Central Bank:
+`https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/eurofxref-graph-<currency, in lower case>.en.html`.

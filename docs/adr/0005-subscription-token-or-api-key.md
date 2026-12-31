@@ -1,6 +1,7 @@
 # ADR-0005 — Subscription token or API key, chosen in the configuration
 
-Status: IMPLEMENTED · Date: 2026-12-13
+Status: IMPLEMENTED · Date: 2026-12-13 · Amended by
+[ADR-0045](0045-the-requests-of-others-have-their-own-credential-and-budget.md)
 
 ## Context
 

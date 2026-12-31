@@ -9,9 +9,9 @@ Free, no key; read through the gateway like any page.
 
 ## OpenStreetMap Nominatim (worldwide)
 
-- Search: `https://nominatim.openstreetmap.org/search?q=Baixa%20Lisboa&format=json&limit=3&accept-language=fr`
+- Search: `https://nominatim.openstreetmap.org/search?q=Ribeira%20Porto&format=json&limit=3&accept-language=fr`
   (`lat`, `lon`, `display_name`, `type`).
-- Reverse: `https://nominatim.openstreetmap.org/reverse?lat=38.7105&lon=-9.1366&format=json`.
+- Reverse: `https://nominatim.openstreetmap.org/reverse?lat=41.1408&lon=-8.6110&format=json`.
 - Its usage policy is strict: **one request per second at most**, a `User-Agent` (`curl -A 'r2-research/1.0'`),
   no bulk use. Prefer one well-written query.
 

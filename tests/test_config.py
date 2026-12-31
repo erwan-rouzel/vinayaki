@@ -49,6 +49,17 @@ class ConfigCase(unittest.TestCase):
             'rebuild_after': lambda c: c['sites']['site1'].update(rebuild_after=['nowhere']),
             'role': lambda c: c['senders'][scenarios.OWNER].update(role='root'),
             'senders': lambda c: c.pop('senders'),
+            'claude.others missing': lambda c: c['claude'].pop('others'),
+            'claude.others: ': lambda c: c['claude'].update(others={'auth': 'subscription', 'credential_file': 'x'}),
+            'monthly_usd_per_person': lambda c: c['limits'].update(monthly_usd_per_person='20'),
+            'access.max_people': lambda c: c.update(access={'max_people': 0}),
+            'access.max_people ': lambda c: c.update(access=True),
+            'research.roles': lambda c: c.update(research={'image': 'x', 'roles': ['owner']}),
+            'pictures.image': lambda c: c.update(pictures={}),
+            'served_beside': lambda c: c['sites']['site1'].update(served_beside={'/x': '../other'}),
+            'served_beside ': lambda c: c['sites']['site1'].update(served_beside={'/x': '.git/x'}),
+            'served_beside  ': lambda c: c['sites']['site1'].update(served_beside={'x': 'files'}),
+            'served_beside   ': lambda c: c['sites']['site1'].update(served_beside=['files']),
         }
         for expected, change in cases.items():
             with self.subTest(expected):

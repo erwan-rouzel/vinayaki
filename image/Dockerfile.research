@@ -6,7 +6,7 @@ ARG CLAUDE_CODE_VERSION=2.1.354
 ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 RUN apt-get update -qq && apt-get dist-upgrade -y \
  && apt-get install -y --no-install-recommends python3 curl ca-certificates chromium fonts-liberation \
-      fonts-dejavu-core poppler-utils \
+      fonts-dejavu-core poppler-utils imagemagick \
  && rm -rf /var/lib/apt/lists/* \
  && npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} \
  && npm cache clean --force

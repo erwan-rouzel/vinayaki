@@ -46,9 +46,7 @@ def fetch_mail():
         _, msg = M.uid('fetch', str(uid), '(BODY.PEEK[])')
         if msg and msg[0]:                    # else: deleted in the meantime
             path = f'{INBOX}/{time.time_ns()}-{uid}.eml'
-            with open(path + '.tmp', 'wb') as f:
-                f.write(msg[0][1])
-            os.replace(path + '.tmp', path)
+            put(path, msg[0][1])
             log('fetched', os.path.basename(path), '' if uid in unread else '(marked as read, but not by r2)')
             M.uid('store', str(uid), '+FLAGS', '(\\Seen)')
         if not first_time:
@@ -105,6 +103,14 @@ def accepted(addr, msg):
     for name in {k.lower() for k in msg.keys()}.difference(SIGNED, UNSIGNED):
         del msg[name]
     return addr, None
+
+
+def claimed_sender(msg):
+    """The address that a mail gives as its sender, which nothing may vouch for."""
+    try:
+        return email.utils.parseaddr(str(msg.get('From') or ''))[1].lower()
+    except Exception:                         # headers of any kind arrive here
+        return ''
 
 
 def authenticated_sender(raw, msg):
@@ -301,6 +307,13 @@ def store_mail(raw, dest):
         f.write(without_keys(raw))
 
 
+def put(path, raw):
+    """A mail enters the inbox whole, or not at all."""
+    with open(f'{path}.tmp', 'wb') as f:
+        f.write(raw)
+    os.replace(f'{path}.tmp', path)
+
+
 def without_keys(raw):
     """A mail without any key of a private preprod link (a reply often quotes the preview mail, hence its link). If its
     encoding still hides a key after the replacement, only its useful headers and its masked text are kept."""
@@ -320,7 +333,7 @@ def without_keys(raw):
         for h in ('From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'In-Reply-To', 'References'):
             if msg.get(h):
                 slim[h] = str(msg[h])
-        slim.set_content("[r2: mail reduced to its text, a preprod key was quoted in it]\n\n"
+        slim.set_content('[r2: mail reduced to its text, a preprod key was quoted in it]\n\n'
                          + mask('\n\n'.join(texts)))
         masked = bytes(slim)
     return masked
@@ -335,7 +348,7 @@ def file_name(name, default):
 
 def attached(msg):
     """The parts of a mail that are files, wherever its program has put them: a picture in the text is one."""
-    if msg.get_content_type() == 'message/rfc822' or not msg.is_multipart():
+    if msg.get_content_maintype() == 'message' or not msg.is_multipart():
         if is_file(msg):
             yield msg
     else:
@@ -347,7 +360,7 @@ def attachments_of(msg):
     """The attached files: (name, data), without data for one that is too large, or a mail that cannot be read."""
     limit = CONF['limits']['max_attachment_mb'] * 1024 * 1024
     for part in attached(msg):
-        if part.get_content_type() == 'message/rfc822':
+        if part.get_content_maintype() == 'message':
             default = 'message.eml'
             try:                                  # as it came: its headers may be of any kind
                 data = without_keys(part.get_payload(0).as_bytes(policy=email.policy.compat32))
@@ -361,6 +374,22 @@ def attachments_of(msg):
         yield name, data if data is not None and len(data) <= limit else None
 
 
+# A mail within a mail, by the name or the type of its file. winmail.dat: what Outlook wraps the whole of one in.
+MAIL_FILE = re.compile(r'(?i)\.(eml|emlx|msg|mbox|dat)$|^message/|^application/(vnd\.ms-outlook|ms-tnef|mbox)$')
+
+
+def own_files(msg, text):
+    """The files attached to a reply (text: its new_text), (name, data), and None for each other one: shown in it, which
+    what it quotes is too, or that comes with a text it forwards, even written as a quote, or a mail, or too large."""
+    shown = [content(x) for x in msg.walk() if x.get_content_maintype() == 'text' and not is_file(x)]
+    lines = re.sub(r'(?m)^(?:[ \t]*>)+|<[^>]*>', '\n', readable_entities('\n'.join([text, *shown])))
+    forwards = FORWARDED.search(lines)
+    for part, (name, data) in zip(attached(msg), attachments_of(msg), strict=True):
+        theirs = (part.get_content_disposition() == 'attachment' and not forwards
+                  and not any(map(MAIL_FILE.search, (name, part.get_content_type()))))
+        yield (name, data) if theirs and data is not None else None
+
+
 def keep_attachment(st, name, data):
     """Returns its name in the thread, which may already have a file of that name."""
     path = f'{THREADS}/{st["id"]}/attachments/{name}'
@@ -372,6 +401,11 @@ def keep_attachment(st, name, data):
     with open(path, 'wb') as f:
         f.write(data)
     return os.path.basename(path)
+
+
+def replied_to(msg):
+    """The message that it answers: In-Reply-To, or the end of References for the few programs that write only these."""
+    return references(msg, ['In-Reply-To']) or references(msg)[-1:]
 
 
 def references(msg, headers=('In-Reply-To', 'References')):

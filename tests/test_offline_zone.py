@@ -33,7 +33,7 @@ class Return(unittest.TestCase):
         self.b.tick()
 
     def changed(self):
-        return self.b.a.changed_files('site1')
+        return self.b.a.sites.changed_files('site1')
 
     def test_changes_additions_and_deletions_come_back(self):
         def work(copy):
@@ -81,12 +81,12 @@ class Return(unittest.TestCase):
 
     def cut(self, at):
         """The stream of the way back stops there."""
-        real = self.b.a.take
+        real = self.b.a.sites.take
 
         def take(name, to, *args):
             real(name, to, *args)
             to.truncate(at)
-        return mock.patch.object(self.b.a, 'take', take)
+        return mock.patch.object(self.b.a.sites, 'take', take)
 
     def test_a_stream_cut_short_changes_nothing_and_is_read_again(self):
         for at in (0, 512, 5120):
@@ -104,7 +104,7 @@ class Return(unittest.TestCase):
 
     def test_more_than_the_limits_is_refused_whole(self):
         for limit in ('MAX_TREE_FILES', 'MAX_TREE_MB'):
-            with self.subTest(limit), mock.patch.object(self.b.a, limit, 0):
+            with self.subTest(limit), mock.patch.object(self.b.a.sites, limit, 0):
                 self.play(lambda copy: self.b.edit(), PROPOSE, REPLY)
                 self.assertIn('nothing of this turn was taken', self.b.prompts[-1])
                 self.assertEqual(self.changed(), [])
@@ -117,9 +117,9 @@ class Return(unittest.TestCase):
     def test_taken_once_even_if_stopped_and_started_again(self):
         self.play(lambda copy: self.b.edit(), REPLY)
         st = self.b.thread()
-        self.b.a.reset_clone('site1')
+        self.b.a.sites.reset_clone('site1')
         st['work'] = {'lent': None}
-        self.b.a.site_back(st)
+        self.b.a.sites.back(st)
         self.assertEqual(self.changed(), [], 'an old copy does not come back')
 
     def test_a_folder_left_by_a_run_stopped_on_its_way_is_no_obstacle(self):
@@ -140,22 +140,22 @@ class Return(unittest.TestCase):
         a = self.b.a
         with mock.patch.object(a.containers, 'docker', side_effect=a.TimedOut('docker')), \
                 self.assertRaises(a.Transient):
-            a.site_files('r2-x', 'true')
+            a.sites.files('r2-x', 'true')
 
     def test_nothing_is_built_when_nothing_has_changed(self):
-        self.b.a.build_preview = mock.Mock(side_effect=AssertionError('built'))
+        self.b.a.sites.build_preview = mock.Mock(side_effect=AssertionError('built'))
         self.play(lambda copy: None, PROPOSE, REPLY)
         self.assertIn('Nothing to propose', self.b.prompts[-1])
 
     def test_stopped_between_the_two_steps_of_the_exchange(self):
         os.rename(self.clone, f'{self.b.data}/clones/.site1.old')
-        self.b.a.mend_clones()
+        self.b.a.sites.mend_clones()
         self.assertEqual(self.changed(), [])
 
     def test_a_clone_that_moved_meanwhile_is_not_overwritten(self):
         def work(copy):
             self.b.prod_change()
-            self.b.a.reset_clone('site1')
+            self.b.a.sites.reset_clone('site1')
         self.play(work, REPLY)
         self.assertTrue(os.path.exists(f'{self.clone}/site/content/other.md'))
         self.assertIsNone(self.b.thread()['work'])

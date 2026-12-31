@@ -60,7 +60,7 @@ class Rendering(unittest.TestCase):
         self.assertIn('&lt;b&gt;r2&lt;/b&gt;<br>line', page)
 
     def test_script_lists_and_diffs_are_not_reinterpreted(self):
-        name = self.a.md_code('site/content/*a*_b_.md')
+        name = self.a.base.md_code('site/content/*a*_b_.md')
         diff = self.a.md_block('- old line\n+ new line\n# not a heading\n```', 'diff')
         page, _ = self.html(f'Files:\n  - {name} (+1 −1)\n\n{diff}')
         self.assertIn('<code style', page)
@@ -92,6 +92,31 @@ class Sending(unittest.TestCase):
         related = [p for p in m.walk() if p['Content-ID'] == f'<{cid}>']
         self.assertEqual(len(related), 1)
         self.assertEqual([p.get_filename() for p in m.iter_attachments()], ['detail.pdf'])
+
+    def test_an_image_shown_many_times_does_not_push_what_is_to_approve_out_of_the_mail(self):
+        st = self.a.new_thread(ADMIN, 'Sujet', 'site', 'site1')
+        with open(f'{self.b.tmp}/a.png', 'wb') as f:
+            f.write(b'\x89PNG\r\n\x1a\nfake')
+        self.a.send(ADMIN, 'Sujet', '![](a.png)' * 3000, st=st, attachments=[f.name], formatted=True,
+                    terms='**À lancer**')
+        m = self.b.out(ADMIN)[-1]
+        page = m.get_body(('html',)).get_content()
+        self.assertIn('<strong>À lancer</strong>', page)
+        self.assertLess(len(page), 100000)
+        self.assertEqual([p.get_filename() for p in m.iter_attachments()], ['a.png'], 'not lost')
+        self.assertIn('its middle was left out', st['events'][-1], 'Claude knows it')
+
+    def test_what_cannot_be_shown_whole_does_not_leave(self):
+        st = self.a.new_thread(ADMIN, 'Sujet', 'site', 'site1')
+        with self.assertRaisesRegex(RuntimeError, 'too long'):
+            self.a.send(ADMIN, 'Sujet', 'Voici.', st=st, formatted=True, terms='/page?' + 'A' * 100000)
+        self.assertEqual((self.b.out(ADMIN), st['messages']), ([], []))
+
+    def test_a_long_line_is_not_hidden_beside_its_block(self):
+        for text in ('```\n' + '─' * 400 + 'https://x.example/\n```', '`' + 'a' * 400 + '`'):
+            for style in re.findall(r'<(?:pre|code) style="([^"]*)"', self.a.to_html(text)[0]):
+                self.assertIn('word-break:break-word', style)
+                self.assertNotIn('overflow', style, 'some programs do not let it be scrolled')
 
     def test_alerts_to_the_admin_stay_plain_text(self):
         self.a.alert_admin('test', 'Trace:\n  *x* _y_ # z')

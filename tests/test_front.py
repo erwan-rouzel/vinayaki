@@ -1,4 +1,5 @@
 """r2's front: what it knows of itself and of the person, and what can come of its answer (docs/adr/0036)."""
+import os
 import unittest
 from unittest import mock
 
@@ -14,7 +15,7 @@ class FrontCase(scenarios.ResearchHost, unittest.TestCase):
         self.b.second_site()
         self.read, self.says = [], {}
         judge = self.a.containers.short_call
-        self.a.containers.short_call = lambda context, schema: judge(context, schema) if 'consent' in schema else (
+        self.a.containers.short_call = lambda context, schema, *_: judge(context, schema) if 'consent' in schema else (
             self.read.append(context) or dict(self.says))
 
     def test_who_it_is_and_its_powers_are_the_same_for_everyone(self):
@@ -30,11 +31,50 @@ class FrontCase(scenarios.ResearchHost, unittest.TestCase):
         for name, power in self.a.powers():
             with self.subTest(name):
                 self.assertGreater(len(power.about()), 200)
-        self.assertIn('keep watch', self.a.POWERS['research'].about())
+        self.assertIn('A watch runs at most every 30 minutes', self.a.powers_text())
         del self.a.CONF['research']['watches']
-        self.assertNotIn('keep watch', self.a.POWERS['research'].about(), 'only what the configuration turns on')
+        self.assertNotIn('A watch runs', self.a.powers_text(), 'only what the configuration turns on')
         del self.a.CONF['research']
         self.assertNotIn('web research', self.a.portrait(ADMIN))
+
+    def test_every_session_knows_the_skills_in_force_of_every_power_and_no_other(self):
+        research = self.a.CONF['research']
+        self.assertNotIn('`images`', self.a.powers_text())
+        research['apis']['images'] = {'key_file': '/nonexistent'}
+        self.assertNotIn('`images`', self.a.powers_text(), 'an API without its key')
+        research['apis']['images'] = {'key_file': research['apis']['serpapi']['key_file']}
+        research['skills'] = ['transit', 'no-such-folder']
+        self.assertEqual(self.a.POWERS['research'].skills(), ['images', 'serpapi', 'transit', 'watch'])
+        for power in (None, 'site', 'research'):
+            said = self.a.portrait(ADMIN, power)
+            for skill in ('images', 'serpapi', 'transit', 'watch'):
+                self.assertIn(f'- `{skill}`: {self.a.skill_text(skill)}\n', said)
+            for skill in ('liteapi', 'no-such-folder'):
+                self.assertNotIn(f'`{skill}`', said)
+
+    def test_the_skills_of_a_power_that_does_not_exist_yet_are_told_too(self):
+        self.a.POWERS['pottery'] = self.a.POWERS['access']._replace(
+            title='pottery', about=lambda: 'You make pots.\n', enabled=lambda conf: True, skills=lambda: ['money'])
+        self.assertIn(f'You make pots.\n\nIts skills:\n\n- `money`: {self.a.skill_text("money")}\n',
+                      self.a.portrait(OWNER, 'site'))
+
+    def test_a_skill_that_cannot_be_read_stops_r2_at_its_start_not_at_each_mail(self):
+        conf = {**self.a.CONF, 'research': {**self.a.CONF['research'], 'skills': ['trains']}}
+        folder = f'{self.b.tmp}/skills'
+        os.makedirs(f'{folder}/trains')
+        with mock.patch.object(self.a.base, 'SKILLS', folder), mock.patch.object(self.a.general, 'SKILLS', folder):
+            for header, right in (('description: Train fares: SNCF', False), ('name: trains', False), ('', False),
+                                  ('description: "Train fares: SNCF"', True)):
+                with open(f'{folder}/trains/SKILL.md', 'w') as f:
+                    f.write(f'---\n{header}\n---\n\n# Trains\n')
+                self.assertEqual(self.a.research.WEB.errors(conf) == [], right, header)
+
+    def test_every_skill_says_what_it_does_in_one_line(self):
+        for name in sorted(os.listdir(self.a.base.SKILLS)):
+            if not name.startswith('.'):
+                with self.subTest(name):
+                    said = self.a.skill_text(name)
+                    self.assertTrue(100 < len(said) < 1024 and '\n' not in said, len(said))
 
     def test_what_is_open_depends_on_the_person(self):
         mine, theirs = self.a.portrait(ADMIN), self.a.portrait(OWNER)
@@ -43,6 +83,13 @@ class FrontCase(scenarios.ResearchHost, unittest.TestCase):
         self.assertIn('Not open to them: web research.', theirs)
         self.assertIn('site2.example', mine)
         self.assertNotIn('site2', theirs, "someone else's sites are not named")
+
+    def test_a_decision_that_cannot_be_applied_is_told_to_it_before_the_person(self):
+        says = [{'to': ['site of the club']}, {'to': [], 'message': 'Quel site ?'}]
+        self.a.containers.short_call = lambda context, *_: self.read.append(context) or says.pop(0)
+        targets, _, answer, _ = self.a.route(ADMIN, 'Demande', 'Change la page, et trouve-moi un train.')
+        self.assertEqual((targets, answer['message'], len(self.read)), ([], 'Quel site ?', 2))
+        self.assertIn('could not be applied: it named', self.read[1])
 
     def test_a_session_with_a_way_out_is_not_told_the_sites(self):
         self.assertIn('www.example.org', self.a.portrait(ADMIN, 'site'))
@@ -97,8 +144,8 @@ class FrontCase(scenarios.ResearchHost, unittest.TestCase):
         for said in ({}, {'to': 'site1'}, {'to': [['x']], 'message': ' '}, {'message': 3}):
             with self.subTest(said):
                 self.says = said
-                self.assertEqual(self.a.route(ADMIN, 'x', 'y'), ([], None, None))
-                self.assertEqual(self.a.route(OWNER, 'x', 'y')[0], [('site', 'site1')])
+                self.assertEqual(self.a.route(ADMIN, 'x', 'y'), ([], None, None, []))
+                self.assertEqual(self.a.route(OWNER, 'x', 'y')[0], [('site', 'site1', None)])
 
     def test_it_can_tell_the_admin_and_keep_a_note(self):
         b = self.b

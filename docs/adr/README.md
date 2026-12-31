@@ -56,3 +56,16 @@ A record is named `ADR-NNNN`, in its title and wherever it is mentioned. Its sta
 | [ADR-0038](0038-the-owner-builds-the-image-they-run.md) | The site owner builds the image that they run | IMPLEMENTED | 2026-12-22 |
 | [ADR-0039](0039-a-preview-holds-only-what-can-be-published.md) | A preview holds only what can be published | IMPLEMENTED | 2026-12-22 |
 | [ADR-0040](0040-modules-where-there-is-a-border.md) | Modules where there is a border, one file for the rest | IMPLEMENTED | 2026-12-22 |
+| [ADR-0041](0041-a-preview-is-looked-at-before-it-is-sent.md) | A preview is looked at before it is sent | IMPLEMENTED | 2026-12-24 |
+| [ADR-0042](0042-pictures-are-a-skill-of-the-online-power.md) | Pictures are a skill of the power that has the web | IMPLEMENTED | 2026-12-24 |
+| [ADR-0043](0043-image-models-are-chosen-by-written-rules.md) | Image models are chosen by written rules | IMPLEMENTED | 2026-12-24 |
+| [ADR-0044](0044-access-is-managed-by-mail.md) | Who may use r2 is managed by mail, and kept by the site owner | IMPLEMENTED | 2026-12-29 |
+| [ADR-0045](0045-the-requests-of-others-have-their-own-credential-and-budget.md) | The requests of others have their own credential and budget | IMPLEMENTED | 2026-12-29 |
+| [ADR-0046](0046-several-people-on-one-site.md) | Several people on one site: nobody waits forever, and notes have an audience | IMPLEMENTED | 2026-12-29 |
+| [ADR-0047](0047-claude-writes-every-mail-that-answers-somebody.md) | Claude writes every mail that answers somebody | IMPLEMENTED | 2026-12-30 |
+| [ADR-0048](0048-one-assistant-powers-that-pass-on-to-each-other.md) | One assistant: a power passes on to another what the person wants there | SUPERSEDED | 2026-12-30 |
+| [ADR-0049](0049-every-power-knows-the-skills-of-the-others.md) | Every power knows the skills of the others | IMPLEMENTED | 2026-12-30 |
+| [ADR-0050](0050-the-front-reads-every-mail-and-a-result-returns-to-who-asked.md) | The front reads every mail, and a result returns to who asked for it | IMPLEMENTED | 2026-12-30 |
+| [ADR-0051](0051-changing-sites-is-a-power-in-its-own-file.md) | Changing sites becomes a power in its own file | IMPLEMENTED | 2026-12-30 |
+| [ADR-0052](0052-one-general-power-for-each-zone.md) | One general power for each zone, which skills extend | IMPLEMENTED | 2026-12-31 |
+| [ADR-0053](0053-the-project-is-called-vinayaki-and-its-code-keeps-the-name-r2.md) | The project is called Vinayaki, and its code keeps the name r2 | IMPLEMENTED | 2026-12-31 |

@@ -44,7 +44,7 @@ class WatchFile(unittest.TestCase):
             self.assertEqual(wc.number(text), value, text)
 
     def test_a_price_that_cannot_be_read_is_not_under_a_limit(self):
-        for price, limit, kept in (('1,050', 1000, False), ('950', 1000, True), ('2027-03-05', '2027-04-01', True)):
+        for price, limit, kept in (('1,050', 1000, False), ('950', 1000, True), ('2027-05-14', '2027-06-01', True)):
             self.assertEqual(wc.kept({'p': price}, [{'path': 'p', 'op': '<=', 'value': limit}]), kept, price)
 
     def test_removing_an_address_does_not_make_another(self):
@@ -77,7 +77,7 @@ class Proposal(WatchCase):
         m = self.propose()
         text = self.b.body(m)
         self.assertIn('Rien de libre', text)
-        self.assertIn('Browns Boutique', text)
+        self.assertIn('Hôtel du Parc', text)
         self.assertIn('720', text)
         self.assertIn('2099-01-01', text)
         self.assertIn('serpapi', text, 'the source the code will query is shown')
@@ -101,6 +101,11 @@ class Proposal(WatchCase):
             self.assertIn(why, self.b.body(m))
             self.assertIsNone(self.thread()['offer'])
 
+    def test_an_api_that_costs_money_is_never_watched(self):
+        self.a.CONF['research']['apis']['serpapi']['paid'] = True
+        self.assertIn('costs money', self.b.body(self.propose()))
+        self.assertIsNone(self.thread()['offer'])
+
     def test_without_watches_in_the_config_a_proposal_is_refused_and_the_skill_is_absent(self):
         del self.a.CONF['research']['watches']
         m = self.propose()
@@ -111,7 +116,7 @@ class Proposal(WatchCase):
     def test_the_watch_skill_is_mounted_read_only_when_watches_are_on(self):
         self.ask()
         cmd = self.research_runs()[0]
-        self.assertIn(f'{self.a.ROOT}/agent/skills/watch:/plugins/r2-research/skills/watch:ro', cmd)
+        self.assertIn(f'{self.a.ROOT}/agent/skills/watch:/plugins/r2/skills/watch:ro', cmd)
 
 
 class Consent(WatchCase):
@@ -132,7 +137,7 @@ class Consent(WatchCase):
         self.b.tick()
         self.assertEqual(self.watches(), [])
         self.assertTrue(self.a.open_offer(self.thread()))
-        self.assertIn('has not been started', self.given(self.research_runs()[-1], '-p'))
+        self.assertIn('has not started', self.given(self.research_runs()[-1], '-p'))
 
     def test_a_watch_started_just_before_a_crash_is_not_started_twice(self):
         answer = self.propose()
@@ -149,7 +154,7 @@ class Consent(WatchCase):
         text = self.b.body(self.propose(a_watch(
             source={'api': 'serpapi', 'path': '/search.json', 'query': {'q': 'Autre hôtel', 'adults': 2}},
             where=[{'path': 'max', 'op': '>=', 'value': 2}])))
-        for part in ('q = "Autre hôtel"', 'adults = 2', 'max >= 2', 'total_rate.extracted_lowest', 'ss=Browns'):
+        for part in ('q = "Autre hôtel"', 'adults = 2', 'max >= 2', 'total_rate.extracted_lowest', 'ss=Parque'):
             self.assertIn(part, text)
 
     def test_a_value_cannot_forge_a_line_of_the_terms(self):

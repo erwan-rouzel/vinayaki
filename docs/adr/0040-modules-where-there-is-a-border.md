@@ -1,6 +1,7 @@
 # ADR-0040 — Modules where there is a border, one file for the rest
 
-Status: IMPLEMENTED · Date: 2026-12-22 · Amends [ADR-0012](0012-powers-are-code.md)
+Status: IMPLEMENTED · Date: 2026-12-22 · Amends [ADR-0012](0012-powers-are-code.md) · Amended by
+[ADR-0051](0051-changing-sites-is-a-power-in-its-own-file.md)
 
 ## Context
 
