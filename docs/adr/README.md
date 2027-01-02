@@ -69,3 +69,5 @@ A record is named `ADR-NNNN`, in its title and wherever it is mentioned. Its sta
 | [ADR-0051](0051-changing-sites-is-a-power-in-its-own-file.md) | Changing sites becomes a power in its own file | IMPLEMENTED | 2026-12-30 |
 | [ADR-0052](0052-one-general-power-for-each-zone.md) | One general power for each zone, which skills extend | IMPLEMENTED | 2026-12-31 |
 | [ADR-0053](0053-the-project-is-called-vinayaki-and-its-code-keeps-the-name-r2.md) | The project is called Vinayaki, and its code keeps the name r2 | IMPLEMENTED | 2026-12-31 |
+| [ADR-0054](0054-r2-knows-what-its-notices-said.md) | r2 knows what its notices said | IMPLEMENTED | 2027-01-02 |
+| [ADR-0055](0055-one-command-installs-r2-and-updates-it.md) | One command installs r2, and updates it | ACCEPTED | 2027-01-02 |

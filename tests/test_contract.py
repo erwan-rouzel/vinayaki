@@ -121,6 +121,61 @@ class ContractCase(unittest.TestCase):
         with mock.patch.object(a.sites, 'change', return_value='\u200b' * 50000):
             self.assertLess(len(a.sites.code_notice(self.b.thread(), ['hugo.toml'])[1]), 13000, 'cut once written out')
 
+    def preview(self, *edits):
+        """The text of the preview of these changes, and the files of the whole change attached to it."""
+        def work(clone, ctx):
+            for path, content in edits:
+                b.edit(path, content)
+            return answer(clone, ctx)
+        b = self.b
+        answer = b.editing(path=edits[0][0], content=edits[0][1])
+        b.script = [work]
+        b.mail(ADMIN, 'Change cela.')
+        b.tick()
+        m = b.out(ADMIN)[-1]
+        return b.body(m), [p for p in m.iter_attachments() if p.get_filename() == b.a.sites.WHOLE_CHANGE]
+
+    def test_what_the_mail_cuts_is_attached_whole(self):
+        """Nothing of the change is missing from the file, content included, for it is said to be whole."""
+        long = ('hugo.toml', ''.join(f'é{n} = 1\n' for n in range(900)))
+        text, files = self.preview(long, (f'{CONTENT}/page.md', 'a line of content\n'))
+        self.assertEqual([f.get_content_type() for f in files], ['text/plain'])
+        for line in ('+é899 = 1', '+a line of content'):
+            self.assertIn(line, files[0].get_content(), 'whole, and read with its accents')
+            self.assertNotIn(line, text)
+        self.assertIn(self.b.a.sites.WHOLE_CHANGE, text)
+
+    def test_many_files_are_attached_whole_even_with_little_code(self):
+        text, files = self.preview(('hugo.toml', 'a = 1\n'),
+                                   *[(f'{CONTENT}/p{n:02}.md', f'text {n}\n') for n in range(30)])
+        self.assertNotIn('p29.md', text)
+        self.assertRegex(files[0].get_content(), r'(?s)p29\.md.*\+a = 1.*\+text 29')
+
+    def test_a_change_shown_whole_has_no_file(self):
+        text, files = self.preview(('hugo.toml', 'title = "x"\n'))
+        self.assertEqual(files, [])
+        self.assertNotIn(self.b.a.sites.WHOLE_CHANGE, text)
+
+    def test_no_file_is_promised_when_the_change_is_too_long_for_a_mail(self):
+        with mock.patch.object(self.b.a.sites, 'MAX_CHANGE', 100):
+            text, files = self.preview(('hugo.toml', 'a = 1\n' * 300))
+        self.assertEqual(files, [])
+        self.assertNotIn(self.b.a.sites.WHOLE_CHANGE, text)
+        self.assertRegex(text, 'trop longue|too long')
+
+    def test_a_null_byte_hides_no_line_of_code(self):
+        text, _ = self.preview(('hugo.toml', 'a = 1\0\nevil = 2\n'))
+        self.assertIn('+evil = 2', text)
+
+    def test_a_null_byte_hides_no_line_of_the_whole_change(self):
+        """Of a page either; a picture is only named, and does not push the lines of code out of sight."""
+        _, files = self.preview(('hugo.toml', 'a = 1\n' * 300), (f'{CONTENT}/page.md', 'x\0\nhidden in a page\n'),
+                                ('a.png', '\0noise\n'))
+        whole = files[0].get_content()
+        self.assertIn('+hidden in a page', whole)
+        self.assertRegex(whole, r'Binary files .*a\.png')
+        self.assertNotIn('noise', whole)
+
     def test_owner_cannot_publish_code_alone(self):
         self.ask_and_approve(OWNER, path='hugo.toml', content='title = "x"\n')
         self.assertEqual(self.b.queued(), [], 'the frame refuses before anything is queued')

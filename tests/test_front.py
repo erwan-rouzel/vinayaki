@@ -76,6 +76,39 @@ class FrontCase(scenarios.ResearchHost, unittest.TestCase):
                     said = self.a.skill_text(name)
                     self.assertTrue(100 < len(said) < 1024 and '\n' not in said, len(said))
 
+    def test_a_reply_to_a_notice_is_read_with_the_notice(self):
+        """As it was sent, whatever the mail quotes of it; and again in the replies that follow (docs/adr/0054)."""
+        self.a.tell_admin('Tools', 'Hugo 9.9 is out.')
+        sent, self.says = self.b.out(ADMIN)[-1], {'to': [], 'message': 'It can wait.', 'lang': 'en'}
+        self.b.mail(ADMIN, 'Should I?\n\n> Hugo 6.6 is out.', reply_to=sent)
+        self.b.tick()
+        self.assertIn('Hugo 9.9 is out.', self.read[-1])
+        self.assertNotIn('6.6', self.read[-1])
+        self.b.mail(ADMIN, 'Why?', reply_to=self.b.out(ADMIN)[-1])
+        self.b.tick()
+        self.assertEqual(self.read[-1].count('Hugo 9.9 is out.'), 1)
+
+    def test_a_notice_is_told_to_the_admin_only_and_never_to_a_power_with_a_way_out(self):
+        self.a.tell_admin('Tools', 'Hugo 9.9 is out.')
+        sent = self.b.out(ADMIN)[-1]
+        self.says = {'to': [], 'message': 'Hello.', 'lang': 'en'}
+        self.b.mail(OWNER, 'And this?', reply_to=sent)
+        self.b.tick()
+        self.assertNotIn('Hugo 9.9', self.read[-1])
+        for power, told in (('research', False), ('site1', True)):
+            self.says, given = {'to': [power]}, []
+            begin = mock.patch.object(self.a, 'begin', lambda st, text, m, given=given: given.append(text))
+            with self.subTest(power), begin:
+                self.b.mail(ADMIN, 'Look at it.', reply_to=sent)
+                self.b.tick()
+                self.assertEqual(len(given), 1)
+                self.assertEqual('Hugo 9.9 is out.' in given[0], told)
+
+    def test_a_copy_that_cannot_be_kept_does_not_undo_a_notice_that_left(self):
+        with mock.patch.object(self.a, 'save_json', side_effect=OSError('disk full')):
+            self.a.tell_admin('Tools', 'x')
+        self.assertIn('Tools', self.b.out(ADMIN)[-1]['Subject'])
+
     def test_what_is_open_depends_on_the_person(self):
         mine, theirs = self.a.portrait(ADMIN), self.a.portrait(OWNER)
         self.assertIn('Open to them: changing websites, web research.', mine)

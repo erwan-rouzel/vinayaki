@@ -35,6 +35,12 @@ class ConfigCase(unittest.TestCase):
         with open(f'{REPO}/config/r2.yaml') as f:
             self.assertEqual(self.agent.config_errors(yaml.safe_load(f)), [])
 
+    def test_websites_are_a_power_like_the_others(self):
+        self.assertEqual(self.errors(lambda c: c.update(
+            sites={}, documents={'image': 'i:1'}, senders={c['admin']: c['senders'][c['admin']]})), [])
+        self.assertTrue(self.errors(lambda c: c.update(sites={}, research=None, documents=None)), 'nothing to do')
+        self.assertTrue(self.errors(lambda c: (c.pop('sites'), c.update(documents={'image': 'i:1'}))), 'an oversight')
+
     def test_missing_or_wrong_settings_are_named(self):
         cases = {
             'assistant.owner': lambda c: c.pop('assistant'),

@@ -30,7 +30,8 @@ with the test that covers each of them, and the risks that are knowingly left op
 | `agent/relay.py` | r2's rootless Docker: one per zone, one for the short calls; with an API key for the requests of the others, two more ([ADR-0045](docs/adr/0045-the-requests-of-others-have-their-own-credential-and-budget.md)) | The way to the model: relays the Claude Messages API and holds the credential. The only way out of the offline zone. |
 | `agent/gateway.py` | r2's rootless Docker | The way to the web, for the online zone only: refuses this server and private addresses, holds the API keys and limits what they can be used for. |
 | `agent/probe.py` | r2, after each deployment | Tries, in each zone, what must not be possible ([ADR-0017](docs/adr/0017-a-probe-of-the-live-zones.md)). |
-| `agent/notify.py` | r2, when a program of the owner calls it | Sends a notice of that program to the admin, and to nobody else ([ADR-0025](docs/adr/0025-one-command-to-tell-the-admin.md), [ADR-0030](docs/adr/0030-a-notice-can-be-formatted.md)). |
+| `agent/notify.py` | r2, when a program of the owner calls it | Sends a notice of that program to the admin, and to nobody else ([ADR-0025](docs/adr/0025-one-command-to-tell-the-admin.md), [ADR-0030](docs/adr/0030-a-notice-can-be-formatted.md), [ADR-0054](docs/adr/0054-r2-knows-what-its-notices-said.md)). |
+| `install/` | root, once per version | Sets up the users, the zones and the images, runs the probe, then starts the timers ([ADR-0055](docs/adr/0055-one-command-installs-r2-and-updates-it.md)). |
 | `promote/r2promote.py` | the site owner, every minute | Takes an approved commit from the queue, checks it, builds in a container without network, puts the pages online, pushes. Also runs the nightly builds, and keeps the list of the people added by mail. |
 | Web server | system | Serves production, and each preprod behind a private link. |
 
@@ -243,9 +244,9 @@ Known, accepted for now, and the place to start for anyone reviewing r2.
 - **A false offer above the true one.** A session that has been turned can write, in its answer, a text that looks like an offer
   of r2, with a harmless request. The true one is always the last block of the mail, whole and rendered apart: who approves
   must read that one.
-- **A long change of code is cut.** The preview mail shows its first 200 lines (12,000 characters at most), then says how many there
-  are in all; the list of files stops at 25 names and says how many more. A session that has been turned can put what matters
-  after them: look at the whole change on the server before approving one that is cut.
+- **A long change is read in an attached file.** The preview mail shows 200 lines of code (12,000 characters at most) and 25 names of
+  files. When there are more, it says so, and the whole is attached in `changes.txt`; beyond 5 MB, it is to be read on the server. A
+  session that has been turned can put what matters there: who approves must open the file.
 - **What a picture shows** is untrusted, like the site: a text in an image can try to mislead the model. It gains nothing
   that the text of the site did not have already.
 - **The disk.** Memory and processes of a session are bounded, not what it writes: its volume, the files of its container

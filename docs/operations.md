@@ -26,7 +26,7 @@ No secret is in the repository.
 
 ## Putting a code change in service
 
-Change, commit, then run `./deploy.sh`. It runs the tests and the bench (nothing is copied if either fails), then
+A new version: [install.md](install.md#update). A change of your own: commit, then run `./deploy.sh`. It runs the tests and the bench (nothing is copied if either fails), then
 copies `agent/`, `config/` and `promote/` to `/opt/r2/` while holding the locks of the agent and of `r2-promote`, so that
 no timer run reads a half-copied version. The next run uses the new one. If a publication or a build lasts more than
 fifteen minutes, nothing is copied: run it again.

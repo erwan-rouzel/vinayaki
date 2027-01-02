@@ -2,6 +2,32 @@
 
 Notable changes of each published version. The format follows [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.0] — 2027-01-02
+
+One command now installs Vinayaki, and updates it.
+
+### Added
+
+- **An installer**: `sudo sh install/install.sh` sets everything up on a blank Ubuntu 24.04 or Debian 13, and updates it later
+  ([docs/install.md](docs/install.md), [ADR-0055](docs/adr/0055-one-command-installs-r2-and-updates-it.md)).
+- Websites are optional, like the other powers: `sites: {}`.
+
+### Security
+
+- What the preview mail cuts (code beyond 200 lines or 12,000 characters, files beyond 25) is attached to it whole, in `changes.txt`.
+  Before, it could only be read on the server.
+
+### Fixed
+
+- A reply to a notice (`agent/notify.py`, or an alert of r2) is read with that notice: r2 no longer asks for a text that it has sent itself
+  ([ADR-0054](docs/adr/0054-r2-knows-what-its-notices-said.md)).
+- The folder of a conversation no longer fills with what a session only needed for one answer.
+
+### Updating from 0.2.0
+
+- Set up by hand: `./deploy.sh`, as before. The installer also works on such a server in principle, but this was not tried: read
+  what it changes first ([docs/install.md](docs/install.md#what-it-changes-on-the-server)).
+
 ## [0.2.0] — 2026-12-31
 
 The project is now called **Vinayaki** ([ADR-0053](docs/adr/0053-the-project-is-called-vinayaki-and-its-code-keeps-the-name-r2.md)).

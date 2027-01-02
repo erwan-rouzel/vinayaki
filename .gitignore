@@ -3,4 +3,6 @@ __pycache__/
 .ruff_cache/
 # Copied from the examples, with addresses of one's own.
 config/r2.yaml
+config/r2.yaml.new
+r2.yaml.former
 bricks/mail-relay/config.toml

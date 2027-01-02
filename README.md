@@ -28,7 +28,7 @@ model, sets the limits of what it can see, reach and do. Within these limits, th
 - **Written down and tested.** More than 50 rules are [listed](ARCHITECTURE.md#invariants), each with the code that enforces it
   and the tests that fail if it stops holding. So are [the risks that remain](ARCHITECTURE.md#residual-risks).
 
-It runs in production on its author's server. It has no installer yet: see [Running it](#running-it). In the code, the Unix
+It runs in production on its author's server, and [one command installs it](#running-it) on yours. In the code, the Unix
 users and the technical documents, the project goes by its original name, `r2`.
 
 ## What you can ask
@@ -151,7 +151,7 @@ to the assistant.
 Beyond the rules above, and whatever the model decides:
 
 - **What you approve is rendered apart.** The code writes the terms of an offer at the end of the mail, and nothing that a session
-  writes can hide them. A change of code of more than 200 lines is cut there, and the mail says so.
+  writes can hide them. What is too long for the mail is attached to it whole.
 - **An isolated judge reads your answer.** Publishing needs a reply to the preview of that exact version, or to a later mail
   that recalls it, in which a separate call to the model, with no tool and no memory, finds a clear agreement. It only
   receives your own words and the facts that the code gives it: a "publish now" in a web page never reaches it, and one in a
@@ -177,7 +177,7 @@ Beyond the rules above, and whatever the model decides:
 | `promote/r2promote.py` | Publication of approved commits and nightly builds, run by the site owner |
 | `config/r2.example.yaml` | Mailbox, people, sites, powers, limits |
 | `tests/`, `bench/` | Tests without Docker, network or model; whole conversations against the frame, or replayed with the real model |
-| `image/`, `systemd/`, `deploy.sh` | Images of the containers; timers and deployment script of the reference server: an example, not an installer |
+| `install/`, `image/`, `systemd/`, `deploy.sh` | The installer; images of the containers; timers; deployment of a change |
 | `bricks/` | Narrow services a site can use, such as a contact-form mail relay |
 | `docs/` | Decision records, diagrams, deployment, operations |
 
@@ -203,15 +203,22 @@ instructions or of the model, because either is a change of behaviour.
 
 ## Running it
 
-The core is configurable
-([`config/r2.example.yaml`](config/r2.example.yaml)): name and language of the assistant, people, powers, sites, limits,
-subscription token or API key. The deployment is not packaged:
-[docs/deployment.md](docs/deployment.md) describes how the reference server is set up (a Unix user for the agent
-and one for each zone, each with its own rootless Docker, a private preview address per site, two timers), and
-[docs/operations.md](docs/operations.md) how it is run.
+On a server with Ubuntu 24.04 or later, or Debian 13, and a mailbox made for the assistant:
 
-A site needs to be a git repository with a build command that works without network. The examples use Hugo. Without the
-sections of the other powers in the configuration, only websites can be changed.
+```sh
+git clone https://github.com/erwan-rouzel/vinayaki.git && cd vinayaki && git checkout v0.3.0
+sudo sh install/install.sh
+```
+
+It asks a few questions, sets up the users, the zones and the images, checks on the live system that each zone refuses what it
+must, then sends you a first mail. [docs/install.md](docs/install.md) says what it needs, what it changes, how to update and how to
+remove it. [docs/operations.md](docs/operations.md) says how to run it.
+
+Every setting is in [`config/r2.example.yaml`](config/r2.example.yaml): name and language of the assistant, people, powers, web
+APIs, limits, subscription token or API key.
+
+Websites are set up by hand: each needs a git repository, a build command that works without network, and a private preview
+address ([docs/deployment.md](docs/deployment.md)). The examples use Hugo.
 
 On authentication to Claude: the configuration accepts an API key or a subscription token
 ([ADR-0005](docs/adr/0005-subscription-token-or-api-key.md)). A subscription serves its holder only: to open it to other

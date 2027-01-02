@@ -557,18 +557,59 @@ def change(site, *options, paths=()):
     return diff.replace('\r\n', '\n').replace('\r', '␍')
 
 
+SHOWN_FILES, SHOWN_LINES, SHOWN_CODE = 25, 200, 12000      # files, lines and characters of code in the text of the mail
+WHOLE_CHANGE = 'changes.txt'           # a phone opens it, which it does not do with a .diff
+MAX_CHANGE = 5_000_000                 # bytes: beyond, a mail server may refuse the mail
+
+
+def file_rows(st):
+    """Every file changed, one line each."""
+    lines = paths_z(change(st['site'], '--numstat', '-z', '--no-renames'))
+    binary = {'fr': 'fichier binaire', 'en': 'binary file'}
+    return [f"  - {md_code(shown(name))} ({tr(binary, st['lang']) if add == '-' else f'+{add} −{rem}'})"
+            for add, rem, name in ((line.split('\t', 2) + ['', ''])[:3] for line in lines)]
+
+
+def lines_of(st, files):
+    """The changed lines of these files. --text: a null byte must not have git say "binary file" and no more, but for
+    the files that are binary by their name (a picture), which it only names."""
+    def diff(names, *options):
+        return change(st['site'], *options, paths=[f':(literal){f}' for f in names]) if names else ''
+    binary = [f for f in files if f.lower().endswith(tuple(f'.{x}' for x in NOT_TEXT))]
+    return visible(diff([f for f in files if f not in binary], '--text') + diff(binary))
+
+
+def code_diff(st, code):
+    """The changed lines of code, and whether the text of the mail cuts them."""
+    diff = lines_of(st, code)
+    return diff, diff.count('\n') >= SHOWN_LINES or len(diff) > SHOWN_CODE
+
+
+def whole_change(st, code):
+    """The whole change, for the file to attach to a preview mail that cuts a part of it, or b'' if it cuts nothing:
+    every file, the lines of code, then those of the content."""
+    rows = file_rows(st)
+    diff, cut = code_diff(st, code) if code else ('', False)
+    if not cut and len(rows) <= SHOWN_FILES:
+        return b''
+    names = paths_z(change(st['site'], '--name-only', '-z', '--no-renames'))
+    content = lines_of(st, [f for f in names if f not in code])
+    return '\n\n'.join(filter(None, ('\n'.join(rows), diff, content))).encode(errors='replace')
+
+
+def reviewer_lang(st, code):
+    """The language of who reviews the change: the admin, when it touches code."""
+    return LANG if code and person(st['sender'])['role'] != 'admin' else st['lang']
+
+
 def files_notice(st):
     """What the preview contains, established by the script, whatever the message says: the number of files, for the top
     of the mail, and their list, for its end."""
-    lines = paths_z(change(st['site'], '--numstat', '-z', '--no-renames'))
-    stat = [(line.split('\t', 2) + ['', ''])[:3] for line in lines]
-    rows = []
-    for add, rem, name in stat[:25]:
-        binary = {'fr': 'fichier binaire', 'en': 'binary file'}
-        rows.append(f"  - {md_code(shown(name))} ({tr(binary, st['lang']) if add == '-' else f'+{add} −{rem}'})")
-    if len(stat) > 25:
+    stat = file_rows(st)
+    rows = stat[:SHOWN_FILES]
+    if len(stat) > SHOWN_FILES:
         more = {'fr': '  … et {n} autre(s)', 'en': '  … and {n} more'}
-        rows.append(tr(more, st['lang']).format(n=len(stat) - 25))
+        rows.append(tr(more, st['lang']).format(n=len(stat) - SHOWN_FILES))
     one = {'fr': '1 fichier modifié (détail en fin de mail).',
            'en': '1 file changed (details at the end of this mail).'}
     many = {'fr': '{n} fichiers modifiés (détail en fin de mail).',
@@ -581,13 +622,13 @@ def files_notice(st):
 
 def code_notice(st, code):
     """What the approval mail says when code is touched: the warning (top) and the changed lines (end)."""
-    diff = visible(change(st['site'], paths=[f':(literal){f}' for f in code]))
+    diff, long = code_diff(st, code)
     lines = diff.split('\n')
     admin = person(st['sender'])['role'] == 'admin'
-    lang = st['lang'] if admin else LANG                      # that of who reviews it
-    if len(lines) > 200 or len(diff) > 12000:
+    lang = reviewer_lang(st, code)
+    if long:
         cut = {'fr': '[… coupé : {n} lignes en tout]', 'en': '[… cut: {n} lines in all]'}
-        diff = '\n'.join(lines[:200])[:12000] + '\n' + tr(cut, lang).format(n=len(lines))
+        diff = '\n'.join(lines[:SHOWN_LINES])[:SHOWN_CODE] + '\n' + tr(cut, lang).format(n=len(lines))
     files = '\n'.join(f'  - {md_code(shown(f))}' for f in code)
     title = {'fr': 'Lignes de code modifiées :', 'en': 'Changed lines of code:'}
     details = f"{tr(title, lang)}\n\n{md_block(diff, 'diff')}"
@@ -702,6 +743,17 @@ def terms(st, offer):
     if code:
         warning, lines = code_notice(st, code)
         text, details = f'{text}\n\n{warning}', f'{details}\n\n{lines}'
+    if whole := offer['info'].get('whole'):
+        attached = {'fr': 'Ce mail ne montre pas tout. **La modification entière est dans le fichier joint {file}** : '
+                          "c'est lui qu'il faut relire avant de donner un accord.",
+                    'en': 'This mail does not show everything. **The whole change is in the attached file {file}**: '
+                          'review that file before you approve.'}
+        too_long = {'fr': 'Ce mail ne montre pas tout, et **la modification est trop longue pour être jointe** : la '
+                          'relire sur le serveur avant de donner un accord.',
+                    'en': 'This mail does not show everything, and **the change is too long to be attached**: review '
+                          'it on the server before you approve.'}
+        details += '\n\n' + tr(attached if whole == 'attached' else too_long, reviewer_lang(st, code)).format(
+            file=WHOLE_CHANGE)
     return f'{text}\n\n---\n{details}'
 
 
@@ -832,9 +884,16 @@ def propose(st, answer):
         frame.alert_admin(f'new domains on {site}', f'Thread {st["id"]} ({st["sender"]}): {", ".join(domains)}')
     if code:
         log('code touched', st['id'], ', '.join(code))
+    files_sent = attached_pictures(st, pages, answer.get('pictures'))
+    whole = whole_change(st, code)
+    if sent := 0 < len(whole) <= MAX_CHANGE:
+        files_sent.append(f'{THREADS}/{st["id"]}/{WHOLE_CHANGE}')
+        with open(files_sent[-1], 'wb') as f:
+            f.write(whole)
     frame.send_offer(st, 'publish', {'commit': head(site), 'pages': show, 'code_files': code},
-                     answer['message'], attached_pictures(st, pages, answer.get('pictures')),
-                     summary=answer.get('summary'), files=files, domains=domains)
+                     answer['message'], files_sent,
+                     summary=answer.get('summary'), files=files, domains=domains,
+                     whole='attached' if sent else 'too long' if whole else '')      # what the mail says of it
     return None
 
 
@@ -983,7 +1042,7 @@ def path_errors(name, s):
 
 
 def errors(conf):
-    errors = [f'{k} missing' for k in ('content_paths', 'sites') if not conf.get(k)]
+    errors = [] if conf.get('content_paths') else ['content_paths missing']
     for name, s in (conf.get('sites') or {}).items():
         errors += [f'sites.{name}.{k} missing' for k in ('repo', 'preview', 'production', 'preview_key_file', 'build')
                    if not s.get(k)]

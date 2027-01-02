@@ -210,6 +210,22 @@ CASES |= {
         'Martin, numéro de client 4521.',
         ['documents'], None, None),
 }
+# Replies to a notice of another program (agent/notify.py), which the front reads with it.
+NOTICE = ('Backups: two things to look at', """The backup of last night is done, with remarks:
+
+- photos: 212 GB, the disk of the backups is 91% full.
+- accounting: not saved for 9 days, the folder is locked by another program.
+- mail: saved, 3 files skipped (names too long).""")
+NO_LIST = (r"(?i)(colle|copie|envoie|transmets)[^.]{0,30}(la liste|le mail|l'avis)|pas sous les yeux|"
+           r"je n'ai pas (la liste|le mail)")
+CASES |= {
+    'notice, what to do': (
+        ADMIN, 'Re: [r2] Backups: two things to look at',
+        'Est-ce grave ? Par quoi je commence, et que se passe-t-il si je ne fais rien ?',
+        [], r'(?is)(?=.*compta)(?=.*91)', NO_LIST),
+    'notice, do it': (
+        ADMIN, 'Re: [r2] Backups: two things to look at', 'Ok, règle tout ça.', [], '.', NO_LIST),
+}
 # Replies. name: (the conversation answered, what they wrote first, the reply, whom else)
 YOGA, WEB, DOCS = ('site', 'yoga'), ('research', None), ('documents', None)
 PICTURE = 'Refais la page accueil avec une aquarelle.'                          # the web power made one for the site
@@ -310,13 +326,13 @@ def prepare(a):
         f.write('- Prefers "tu" (noted on 2026-12-01)\n')
 
 
-def mail(text, *files):
+def mail(text, *files, sender=ADMIN, answers=()):
     """A new mail, as far as the front reads it."""
     msg = EmailMessage()
     msg.set_content(text)
     for name in files:
         msg.add_attachment(b'x', maintype='image', subtype='jpeg', filename=name)
-    return SimpleNamespace(mid='<new>', msg=msg, text=text)
+    return SimpleNamespace(mid='<new>', msg=msg, text=text, sender=sender, answers=[*answers], refs=[])
 
 
 def begun(a):
@@ -385,12 +401,14 @@ def main():
     prepare(b.a)
     b.a.containers.account = lambda sender: b.a.containers.OWN       # what is tried is what it says, not who pays
     first = begun(b.a)
+    b.a.send = lambda *_, **kw: '<notice>'
+    b.a.tell_admin(*NOTICE)
 
     def ask(case):
         if case not in CASES:
             return *named(b.a, case), None
         sender, subject, text, *_ = CASES[case]
-        m = mail(text, *attached(case))
+        m = mail(text, *attached(case), sender=sender, answers=['<notice>'] if case.startswith('notice') else [])
         found, _, answer, files = b.a.route(sender, subject, b.a.exchange(first if case == 'then' else None, m))
         return *(sorted(target or power for power, target, _ in x) for x in (found, files)), answer
 

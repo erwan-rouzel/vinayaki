@@ -1,8 +1,8 @@
 # Research container of r2: Claude Code, a browser (Chromium driven through Playwright MCP) and shell tools.
 # Same pinned base as Dockerfile.agent. Runs as the unprivileged user "node" (uid 1000): Chrome keeps its own
 # sandbox only when it is not root, with the seccomp profile agent/seccomp-chrome.json. Never --no-sandbox.
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
-ARG CLAUDE_CODE_VERSION=2.1.354
+FROM node:26-bookworm-slim@sha256:91800df00693b328158b9ed5ed77eb28d63afdba500fed37789eed57dc17e214
+ARG CLAUDE_CODE_VERSION=2.1.358
 ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 RUN apt-get update -qq && apt-get dist-upgrade -y \
  && apt-get install -y --no-install-recommends python3 curl ca-certificates chromium fonts-liberation \

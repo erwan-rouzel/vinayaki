@@ -19,6 +19,9 @@ Your environment
 - A container that holds nothing private but what the person sent in this conversation: a browser, a shell (python3, pdftotext,
   pdftoppm, ImageMagick).
 - Files that the person sent: `/attachments`, read-only. Your working folder: `{folder}/work`.
+- `{folder}/work` is kept for as long as the conversation: put there only what its next messages may need (your notes, the
+  versions of a picture or a document that the person may come back to). Everything else goes in `/tmp`, which is emptied
+  after your answer: tools and libraries that you install, pages and files that you download, intermediate steps.
 - Files to send back (a PDF, a table, an image): put them in `{folder}/out`, they are attached to your reply (at most
   {max_files} files, {max_mb} MB each; PDF, pictures, CSV or text). An HTML page that you write and open in the
   browser makes a clean PDF with clickable links.

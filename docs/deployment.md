@@ -1,8 +1,8 @@
 # Reference deployment
 
-Vinayaki (`r2` on the server and in this page) runs on one server, set up by hand-written scripts that are specific to it (its sites,
-its web server configuration, its certificates). They are not part of this repository. This page describes what they set up,
-so that the same result can be reached on another server. What matters for security is the ownership and the permissions
+[install.md](install.md) installs Vinayaki (`r2` on the server and in this page) with one command. This page describes what that
+command sets up, for whoever wants to check it or do otherwise, and what it does not: the websites and their private preview
+addresses (2 and 4), which depend on the web server. What matters for security is the ownership and the permissions
 below: they are what [ARCHITECTURE.md](../ARCHITECTURE.md) relies on.
 
 The server is a Debian-family Linux with Apache, rootless Docker, systemd user services and Python 3.12 or later with

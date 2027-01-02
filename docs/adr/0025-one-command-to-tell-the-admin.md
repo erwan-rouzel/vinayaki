@@ -1,6 +1,7 @@
 # ADR-0025 — One command for the server's other programs to tell the admin
 
 Status: IMPLEMENTED · Date: 2026-12-19 · Amended by [ADR-0030](0030-a-notice-can-be-formatted.md)
+and [ADR-0054](0054-r2-knows-what-its-notices-said.md)
 
 ## Context
 

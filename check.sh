@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 {
-  echo "ruff check agent promote bench tests bricks/mail-relay"
+  echo "ruff check agent promote bench tests install bricks/mail-relay"
   echo "python3 bench/scenarios.py"
   echo "cd bricks/mail-relay && python3 -I -m unittest discover -s tests"
   for t in tests/test_*.py; do echo "python3 -W ignore -m unittest discover -s tests -p $(basename "$t")"; done

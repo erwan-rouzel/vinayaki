@@ -1,0 +1,5 @@
+The installation is done: I read my mailbox every minute, and I answer by e-mail.
+
+Write to me as you would to a colleague, in your own language. To begin, answer this mail with a question, or send me a document and ask what to check in it. An answer takes a few minutes.
+
+If nothing comes back within ten minutes, look at the log on the server: `/srv/r2/log/r2.log`. The most common reason is a mail provider that does not sign your mails in the way I need (`docs/deployment.md`, 6).
